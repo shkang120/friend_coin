@@ -226,8 +226,8 @@ async def run_background_scheduler():
                             # 실패 시스템 채팅
                             db["rooms"].update_one({"_id": room["_id"]}, {"$push": {"messages": {"$each": [{"sender_email": "system", "sender_name": "시스템", "message": f"💦 아쉽게도 지난주 클럽 미션 목표 달성에 실패했습니다.", "is_megaphone": False, "timestamp": datetime.utcnow().isoformat()}], "$slice": -MAX_ROOM_MESSAGES}}})
                     
-                    # [B] 신규 미션 무작위 할당 로직
-                    new_m = random.choice(MISSIONS_POOL)
+                    # [B] 신규 미션 무작위 할당 로직 (지난주와 같은 미션은 연속으로 나오지 않게)
+                    new_m = pick_next_mission(current_mission.get("type") if current_mission else None)
                     
                     # 인원수 비례 동적 난이도 계산 (소수점은 반올림 처리)
                     target_score = max(1, int(new_m["base_target_per_user"] * len(members)))
@@ -317,6 +317,11 @@ MISSIONS_POOL = [
     {"type": "use_anon_ticket", "name": "어둠의 형제들", "description": "정체를 숨기고 '익명 암살권'을 사용하여 은밀하게 악평을 남기세요!", "base_target_per_user": 1, "reward_points": 1500, "reward_tickets": 1},
     {"type": "open_defense_trial", "name": "진실을 밝히는 자", "description": "억울한 악평에 맞서 1,000p를 소모하여 '이의제기 방어 재판'을 개최하세요!", "base_target_per_user": 0.5, "reward_points": 3000, "reward_tickets": 2}
 ]
+
+def pick_next_mission(prev_type=None) -> dict:
+    """지난주 미션(prev_type)을 뺀 나머지 중에서 무작위로 하나 고릅니다."""
+    candidates = [m for m in MISSIONS_POOL if m["type"] != prev_type] or MISSIONS_POOL
+    return random.choice(candidates)
 
 class EvalData(BaseModel):
     evaluator_email: str
