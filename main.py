@@ -49,6 +49,7 @@ def mission_for_client(mission, my_email: str):
     contributions = mission.get("contributions", {})
     return {
         "type": mission.get("type"), "name": mission.get("name"), "description": mission.get("description"),
+        "unit": mission.get("unit") or next((m.get("unit", "회") for m in MISSIONS_POOL if m["type"] == mission.get("type")), "회"),
         "target_score": mission.get("target_score", 1), "total_score": mission.get("total_score", 0),
         "reward_points": mission.get("reward_points", 0), "reward_tickets": mission.get("reward_tickets", 0),
         "contributions": contributions, "my_contribution": contributions.get(my_email, 0),
@@ -238,6 +239,7 @@ async def run_background_scheduler():
                         "type": new_m["type"],
                         "name": new_m["name"],
                         "description": new_m["description"],
+                        "unit": new_m.get("unit", "회"),
                         "target_score": target_score,
                         "total_score": 0,
                         "reward_points": total_reward_p,
@@ -308,14 +310,15 @@ SHOP_PRICES = {
 
 # 🔥 주간 클럽 미션 8종 풀 (인원수 비례 난이도 및 보상 밸런싱)
 MISSIONS_POOL = [
-    {"type": "use_eval_tickets", "name": "냉혹한 평가단", "description": "클럽원 모두가 힘을 합쳐 다른 사람들을 쉼 없이 평가하세요!", "base_target_per_user": 4, "reward_points": 1000, "reward_tickets": 1},
-    {"type": "participate_vote", "name": "법정 단골손님", "description": "클럽 내 재판이 열리면 적극적으로 투표에 참여하여 판결을 내리세요!", "base_target_per_user": 2, "reward_points": 800, "reward_tickets": 0},
-    {"type": "win_gamble", "name": "타짜의 품격", "description": "라운지 도박장에서 승리를 쟁취하여 클럽의 자본을 불리세요!", "base_target_per_user": 2, "reward_points": 1500, "reward_tickets": 0},
-    {"type": "buy_shop_item", "name": "소비의 미학", "description": "포인트 상점과 캐시 상점에서 아이템을 적극적으로 구매하세요!", "base_target_per_user": 1, "reward_points": 0, "reward_tickets": 2},
-    {"type": "daily_attendance", "name": "개미들의 성실함", "description": "클럽원 모두가 매일 꾸준히 접속하여 출석체크 보상을 획득하세요!", "base_target_per_user": 5, "reward_points": 1000, "reward_tickets": 0},
-    {"type": "use_megaphone", "name": "확성기 플렉스", "description": "클럽 확성기를 사용하여 시선이 집중되는 화려한 메시지를 남겨보세요!", "base_target_per_user": 1, "reward_points": 800, "reward_tickets": 1},
-    {"type": "use_anon_ticket", "name": "어둠의 형제들", "description": "정체를 숨기고 '익명 암살권'을 사용하여 은밀하게 악평을 남기세요!", "base_target_per_user": 1, "reward_points": 1500, "reward_tickets": 1},
-    {"type": "open_defense_trial", "name": "진실을 밝히는 자", "description": "억울한 악평에 맞서 1,000p를 소모하여 '이의제기 방어 재판'을 개최하세요!", "base_target_per_user": 0.5, "reward_points": 3000, "reward_tickets": 2}
+    # base_target_per_user: 1인당 목표 (클럽 목표 = 1인당 목표 x 인원수), unit: 진행도 단위
+    {"type": "use_eval_tickets", "name": "냉혹한 평가단", "description": "클럽원 모두가 힘을 합쳐 다른 사람들을 쉼 없이 평가하세요!", "base_target_per_user": 3, "unit": "회", "reward_points": 1000, "reward_tickets": 1},
+    {"type": "participate_vote", "name": "법정 단골손님", "description": "클럽 내 재판이 열리면 적극적으로 투표에 참여하여 판결을 내리세요!", "base_target_per_user": 3, "unit": "회", "reward_points": 800, "reward_tickets": 0},
+    {"type": "win_gamble", "name": "타짜의 품격", "description": "라운지 도박장에서 승리를 쟁취하여 클럽의 자본을 불리세요!", "base_target_per_user": 15, "unit": "회", "reward_points": 1500, "reward_tickets": 0},
+    {"type": "buy_shop_item", "name": "소비의 미학", "description": "포인트 상점에서 아이템을 구매해 포인트를 화끈하게 써보세요!", "base_target_per_user": 2000, "unit": "p", "reward_points": 0, "reward_tickets": 2},
+    {"type": "daily_attendance", "name": "개미들의 성실함", "description": "클럽원 모두가 매일 꾸준히 출석체크하고 광고 보상까지 챙기세요!", "base_target_per_user": 14, "unit": "회", "reward_points": 1000, "reward_tickets": 0},
+    {"type": "use_megaphone", "name": "확성기 플렉스", "description": "클럽 확성기를 사용하여 시선이 집중되는 화려한 메시지를 남겨보세요!", "base_target_per_user": 3, "unit": "회", "reward_points": 800, "reward_tickets": 1},
+    {"type": "use_anon_ticket", "name": "어둠의 형제들", "description": "정체를 숨기고 '익명 암살권'을 사용하여 은밀하게 악평을 남기세요!", "base_target_per_user": 1, "unit": "회", "reward_points": 1500, "reward_tickets": 1},
+    {"type": "open_defense_trial", "name": "진실을 밝히는 자", "description": "억울한 악평에 맞서 1,000p를 소모하여 '이의제기 방어 재판'을 개최하세요!", "base_target_per_user": 0.5, "unit": "회", "reward_points": 3000, "reward_tickets": 2}
 ]
 
 def pick_next_mission(prev_type=None) -> dict:
@@ -777,6 +780,7 @@ def claim_reward(data: RewardData, authorization: str = Header(None)):
         )
         if result.modified_count == 0: return {"status": "error", "message": "이미 보상을 받았거나 출석을 먼저 해야 합니다."}
         msg = f"🎬 {reward_amount}p가 추가 상승했습니다."
+        update_mission_progress(email, "daily_attendance", 1)  # 광고 보상도 '개미들의 성실함'에 집계
 
     elif data.reward_type == 'extra_ticket':
         days_since_monday = kst_now.weekday()
@@ -788,6 +792,7 @@ def claim_reward(data: RewardData, authorization: str = Header(None)):
         )
         if result.modified_count == 0: return {"status": "error", "message": "이번 주 광고 보상을 이미 받으셨습니다."}
         msg = "🎬 이번 주 추가 평가권 각 +1장 획득!"
+        update_mission_progress(email, "daily_attendance", 1)  # 광고 보상도 '개미들의 성실함'에 집계
 
     elif data.reward_type == 'weekly':
         result = db["users"].update_one(
@@ -1329,7 +1334,7 @@ def buy_shop_item(data: dict, authorization: str = Header(None)):
     else:
         message = f"{ITEM_FIELDS[item_type][1]}을(를) 획득했습니다!"
 
-    update_mission_progress(email, "buy_shop_item", 1)
+    update_mission_progress(email, "buy_shop_item", cost)  # 포인트 상점에서 쓴 금액만큼
     return {"status": "success", "message": message, "profile": hide_anonymous_evaluators(profile)}
 
 # 🔒 실제 결제 검증이 아직 없어서, 켜두면 누구나 API로 유료 아이템을 무한히 받을 수 있습니다.
@@ -1370,7 +1375,6 @@ def buy_cash_item(data: dict, authorization: str = Header(None)):
     profile = user.get("profile", {})
     if item_type == "megaphone": set_global_megaphone(profile, extra_data)
 
-    update_mission_progress(email, "buy_shop_item", 1)
     return {"status": "success", "message": message, "profile": hide_anonymous_evaluators(profile)}
 
 @app.post("/api/room/gamble")
