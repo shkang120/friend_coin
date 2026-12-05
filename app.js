@@ -526,6 +526,7 @@ function renderHome() {
                 </div>
                 <div style="display:flex; gap:8px;">
                     <button onclick="rollDice()" style="background:#fff3e0; color:#e65100; border:1px solid #ffe0b2; padding:6px 10px; border-radius:8px; font-weight:bold; cursor:pointer; font-size:18px;" title="500p 주사위 배팅">🎲</button>
+                    <button onclick="openMinigameMenu()" style="background:#ede7f6; color:#5e35b1; border:1px solid #d1c4e9; padding:6px 10px; border-radius:8px; font-weight:bold; cursor:pointer; font-size:18px;" title="미니게임 (사다리·제비뽑기·N빵)">🎮</button>
                     
                     <!-- 클럽 확성기 버튼 -->
                     <button onclick="sendMegaphoneChat()" style="background:#f39c12; color:white; border:none; padding:6px 10px; border-radius:8px; font-weight:bold; cursor:pointer;" title="클럽 확성기 사용">📢 ${myProfile.clubMegaphones || 0}</button>
@@ -536,6 +537,7 @@ function renderHome() {
             </div>
         `;
         
+        html += renderMinigameList(room);
         html += getCalendarHtml(room);
         html += `<div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:15px;"><h3 style="color:#333d4b; margin:0; font-size:15px;">참여자 목록 (${room.members.length}명)</h3></div>`;
         
@@ -1581,6 +1583,7 @@ async function forceSync() {
         if(activeView) {
             const chatInput = document.getElementById('chat-input'); const isChatFocused = chatInput && document.activeElement === chatInput; const currentChatText = chatInput ? chatInput.value : '';
             const chatBox = document.getElementById('chat-box'); const isAtBottom = chatBox ? (chatBox.scrollHeight - chatBox.scrollTop <= chatBox.clientHeight + 30) : true;
+            refreshMinigameModal();
             if(activeView.id === 'home-view') renderHome(); if(activeView.id === 'meeting-view') renderMeeting(); if(activeView.id === 'ranking-view') renderRanking(); if(activeView.id === 'noti-view') renderNoti(); if(activeView.id === 'profile-view') renderProfile();
             if (isChatFocused && document.getElementById('chat-input')) { const newChatInput = document.getElementById('chat-input'); if(newChatInput) { newChatInput.focus(); newChatInput.value = currentChatText; } }
             const newChatBox = document.getElementById('chat-box'); if (newChatBox && isAtBottom) { newChatBox.scrollTop = newChatBox.scrollHeight; }
@@ -1942,4 +1945,241 @@ window.useColorTicket = async function() {
     } finally {
         hideLoading();
     }
+};
+
+// ===================== 🎮 클럽 미니게임 (사다리타기 · 제비뽑기 · N빵 룰렛) =====================
+// 결과(랜덤)는 서버가 정하고, 화면은 보여주기만 합니다.
+const MG_INFO = {
+    ladder: { icon: '🪜', name: '사다리타기', desc: '참가자와 결과 칸을 적으면 사다리를 타고 결과가 나와요.' },
+    draw:   { icon: '🎟️', name: '제비뽑기', desc: '당첨 제비를 섞어두면 각자 들어와서 한 장씩 뽑아요.' },
+    split:  { icon: '🍽️', name: 'N빵 룰렛', desc: '총 금액을 넣으면 각자 낼 돈을 랜덤으로 정해줘요.' }
+};
+let mgView = null;   // 지금 열린 게임 창 { mode: 'menu' | 'form' | 'game', type, gameId }
+
+function currentRoom() { return myRooms.find(r => r.room_code === currentRoomCode); }
+function mgModal() {
+    let el = document.getElementById('mg-modal');
+    if (!el) {
+        el = document.createElement('div'); el.id = 'mg-modal';
+        el.style.cssText = 'position:fixed; inset:0; background:rgba(0,0,0,0.5); z-index:9000; display:flex; align-items:center; justify-content:center; padding:16px;';
+        el.addEventListener('click', (e) => { if (e.target === el) closeMinigame(); });
+        document.body.appendChild(el);
+    }
+    return el;
+}
+function mgShell(inner) {
+    return `<div style="background:white; border-radius:18px; width:100%; max-width:420px; max-height:88vh; overflow-y:auto; padding:20px; box-sizing:border-box;">${inner}</div>`;
+}
+window.closeMinigame = function() { mgView = null; const el = document.getElementById('mg-modal'); if (el) el.remove(); };
+
+// 라운지 아래 '최근 미니게임' 목록
+function renderMinigameList(room) {
+    const games = room.minigames || [];
+    const myTurn = (g) => g.type === 'draw' && g.status === 'open' && g.participants.includes(myEmail) && !(g.drawn || []).some(d => d.email === myEmail);
+    const rows = games.slice(0, 5).map(g => {
+        const info = MG_INFO[g.type] || { icon: '🎮', name: '게임' };
+        const status = g.type === 'draw' ? (g.status === 'open' ? `<span style="color:#5e35b1;">진행 중 ${g.draw_count || 0}/${g.participants.length}</span>` : '<span style="color:#8b95a1;">마감</span>') : '';
+        return `<div style="display:flex; justify-content:space-between; align-items:center; padding:10px 0; border-bottom:1px solid #f2f4f6; gap:8px;">
+            <div style="font-size:13px; color:#333d4b; min-width:0;">
+                <b>${info.icon} ${info.name}</b>${g.title ? ` · ${escapeHtml(g.title)}` : ''}${g.prize ? ` · '${escapeHtml(g.prize)}'` : ''}
+                <div style="font-size:11px; color:#8b95a1;">${escapeHtml(g.creator_name || '')} · ${g.participants.length}명 ${status}</div>
+            </div>
+            ${myTurn(g) ? `<button onclick="drawLot('${g.id}')" style="flex-shrink:0; background:#5e35b1; color:white; border:none; padding:8px 12px; border-radius:8px; font-weight:bold; font-size:12px; cursor:pointer;">🎟️ 뽑기</button>`
+                        : `<button onclick="openMinigame('${g.id}')" style="flex-shrink:0; background:#f2f4f6; color:#4e5968; border:none; padding:8px 12px; border-radius:8px; font-weight:bold; font-size:12px; cursor:pointer;">결과 보기</button>`}
+        </div>`;
+    }).join('');
+    return `<div style="background:white; border-radius:16px; padding:15px; margin-bottom:20px; border:1px solid #eee;">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+            <div style="font-size:14px; font-weight:bold; color:#333d4b;">🎮 클럽 미니게임</div>
+            <button onclick="openMinigameMenu()" style="background:#ede7f6; color:#5e35b1; border:none; padding:6px 10px; border-radius:8px; font-weight:bold; font-size:12px; cursor:pointer;">+ 새 게임</button>
+        </div>
+        ${rows || '<div style="font-size:12px; color:#8b95a1; padding:10px 0;">밥값 내기, 벌칙 정하기! 사다리·제비뽑기·N빵 룰렛으로 정해보세요.</div>'}
+    </div>`;
+}
+
+window.openMinigameMenu = function() {
+    mgView = { mode: 'menu' };
+    const cards = Object.entries(MG_INFO).map(([type, i]) => `
+        <button onclick="openMinigameForm('${type}')" style="width:100%; text-align:left; background:#f9fafb; border:1px solid #eee; border-radius:14px; padding:14px; margin-bottom:10px; cursor:pointer;">
+            <div style="font-size:16px; font-weight:bold; color:#333d4b;">${i.icon} ${i.name}</div>
+            <div style="font-size:12px; color:#8b95a1; margin-top:4px;">${i.desc}</div>
+        </button>`).join('');
+    mgModal().innerHTML = mgShell(`<div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:14px;"><h3 style="margin:0; color:#333d4b;">🎮 어떤 게임을 할까요?</h3><button onclick="closeMinigame()" style="background:none; border:none; font-size:20px; cursor:pointer;">✕</button></div>${cards}`);
+};
+
+window.openMinigameForm = function(type) {
+    const room = currentRoom(); if (!room) return;
+    mgView = { mode: 'form', type };
+    const info = MG_INFO[type];
+    const people = room.members.map(m => `
+        <label style="display:flex; align-items:center; gap:6px; background:#f2f4f6; padding:6px 10px; border-radius:10px; font-size:13px; cursor:pointer;">
+            <input type="checkbox" class="mg-player" value="${escapeHtml(m.email)}" checked onchange="updateMinigameFields()"> ${escapeHtml(m.name)}
+        </label>`).join('');
+    const extra = type === 'split'
+        ? `<div style="margin-top:14px; font-size:13px; font-weight:bold; color:#333d4b;">총 금액 (원)</div><input id="mg-total" type="number" inputmode="numeric" placeholder="예: 54000" style="width:100%; box-sizing:border-box; padding:10px; border:1px solid #e5e8eb; border-radius:8px; margin-top:6px;">`
+        : type === 'draw'
+        ? `<div style="margin-top:14px; font-size:13px; font-weight:bold; color:#333d4b;">당첨 제비에 쓸 말</div><input id="mg-prize" maxlength="20" value="밥값" style="width:100%; box-sizing:border-box; padding:10px; border:1px solid #e5e8eb; border-radius:8px; margin-top:6px;">
+           <div style="margin-top:10px; font-size:13px; font-weight:bold; color:#333d4b;">당첨 장수</div><select id="mg-count" style="width:100%; padding:10px; border:1px solid #e5e8eb; border-radius:8px; margin-top:6px;"></select>`
+        : `<div style="margin-top:14px; font-size:13px; font-weight:bold; color:#333d4b;">결과 칸 <span style="font-weight:normal; color:#8b95a1; font-size:12px;">(비워두면 '통과')</span></div><div id="mg-results"></div>`;
+    mgModal().innerHTML = mgShell(`
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;"><h3 style="margin:0; color:#333d4b;">${info.icon} ${info.name}</h3><button onclick="openMinigameMenu()" style="background:none; border:none; color:#3182f6; font-weight:bold; cursor:pointer;">← 게임 선택</button></div>
+        <div style="font-size:12px; color:#8b95a1; margin-bottom:14px;">${info.desc}</div>
+        ${type !== 'draw' ? `<input id="mg-title" maxlength="20" placeholder="제목 (선택) 예: 오늘 저녁" style="width:100%; box-sizing:border-box; padding:10px; border:1px solid #e5e8eb; border-radius:8px; margin-bottom:14px;">` : ''}
+        <div style="font-size:13px; font-weight:bold; color:#333d4b; margin-bottom:8px;">참가자 (2~10명)</div>
+        <div style="display:flex; flex-wrap:wrap; gap:6px;">${people}</div>
+        ${extra}
+        <button onclick="createMinigame()" style="width:100%; margin-top:18px; background:#5e35b1; color:white; border:none; padding:14px; border-radius:12px; font-weight:bold; font-size:15px; cursor:pointer;">${type === 'draw' ? '🎟️ 제비 섞고 시작하기' : '🎲 결과 정하기'}</button>`);
+    updateMinigameFields();
+};
+
+window.updateMinigameFields = function() {
+    const n = document.querySelectorAll('.mg-player:checked').length;
+    const box = document.getElementById('mg-results');
+    if (box) {
+        const old = [...box.querySelectorAll('input')].map(i => i.value);
+        box.innerHTML = Array.from({ length: n }, (_, i) =>
+            `<input class="mg-result" maxlength="20" value="${escapeHtml(old[i] ?? (i === 0 ? '밥값' : ''))}" placeholder="${i + 1}번 칸: 통과" style="width:100%; box-sizing:border-box; padding:9px; border:1px solid #e5e8eb; border-radius:8px; margin-top:6px;">`).join('');
+    }
+    const sel = document.getElementById('mg-count');
+    if (sel) {
+        const cur = parseInt(sel.value || '1', 10);
+        sel.innerHTML = Array.from({ length: Math.max(1, n - 1) }, (_, i) => `<option value="${i + 1}" ${i + 1 === cur ? 'selected' : ''}>${i + 1}장</option>`).join('');
+    }
+};
+
+async function mgPost(path, body) {
+    const res = await fetch(`${BACKEND_URL}${path}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${localStorage.getItem('fc_id_token')}` },
+        body: JSON.stringify(body)
+    });
+    return res.json();
+}
+
+window.createMinigame = async function() {
+    const type = mgView && mgView.type; if (!type) return;
+    const participants = [...document.querySelectorAll('.mg-player:checked')].map(i => i.value);
+    if (participants.length < 2) { alert("참가자를 2명 이상 골라주세요."); return; }
+    const body = { room_code: currentRoomCode, type, participants, title: (document.getElementById('mg-title') || {}).value || '' };
+    if (type === 'ladder') body.results = [...document.querySelectorAll('.mg-result')].map(i => i.value);
+    if (type === 'draw') { body.prize = document.getElementById('mg-prize').value; body.prize_count = parseInt(document.getElementById('mg-count').value, 10); }
+    if (type === 'split') {
+        body.total = parseInt((document.getElementById('mg-total').value || '').replace(/[^0-9]/g, ''), 10) || 0;
+        if (body.total < 100 || body.total % 100 !== 0) { alert("총 금액은 100원 단위로 넣어주세요."); return; }
+    }
+    showLoading();
+    try {
+        const data = await mgPost('/api/room/minigame/create', body);
+        if (data.status !== 'success') { alert(data.message); return; }
+        const room = currentRoom();
+        if (room) room.minigames = [data.game, ...(room.minigames || [])];
+        showMinigame(data.game, true);
+        forceSync();
+    } catch (e) { alert("통신 오류"); } finally { hideLoading(); }
+};
+
+window.drawLot = async function(gameId) {
+    showLoading();
+    try {
+        const data = await mgPost('/api/room/minigame/draw', { room_code: currentRoomCode, game_id: gameId });
+        if (data.status !== 'success') { alert(data.message); return; }
+        if (data.win) triggerShake(); else triggerConfetti();
+        showToast(data.message);
+        await forceSync();
+        openMinigame(gameId);
+    } catch (e) { alert("통신 오류"); } finally { hideLoading(); }
+};
+
+window.openMinigame = function(gameId) {
+    const room = currentRoom(); const g = room && (room.minigames || []).find(x => x.id === gameId);
+    if (g) showMinigame(g, false);
+};
+
+// 동기화(몇 초마다) 후 열려 있는 제비뽑기 창은 새 결과로 다시 그립니다. (사다리 애니메이션은 다시 그리지 않음)
+function refreshMinigameModal() {
+    if (!mgView || mgView.mode !== 'game' || mgView.type !== 'draw') return;
+    const room = currentRoom(); const g = room && (room.minigames || []).find(x => x.id === mgView.gameId);
+    if (g) showMinigame(g, false);
+}
+
+function showMinigame(g, fresh) {
+    mgView = { mode: 'game', type: g.type, gameId: g.id };
+    const info = MG_INFO[g.type];
+    const names = g.participants.map(e => (g.names || {})[e] || '?');
+    let body = '';
+    if (g.type === 'ladder') body = ladderSvg(g, names) + `<div id="mg-ladder-result" style="margin-top:12px;"></div>
+        <button onclick="playLadder()" style="width:100%; margin-top:12px; background:#5e35b1; color:white; border:none; padding:12px; border-radius:12px; font-weight:bold; cursor:pointer;">▶️ 사다리 타기</button>`;
+    if (g.type === 'split') {
+        const max = Math.max(...g.shares, 1);
+        body = `<div style="font-size:13px; color:#4e5968; margin-bottom:10px;">총 <b>${g.total.toLocaleString()}원</b></div>` + names.map((nm, i) => `
+            <div style="margin-bottom:10px;">
+                <div style="display:flex; justify-content:space-between; font-size:13px; font-weight:bold; color:#333d4b;"><span>${escapeHtml(nm)}</span><span>${g.shares[i].toLocaleString()}원</span></div>
+                <div style="background:#f2f4f6; height:10px; border-radius:5px; overflow:hidden; margin-top:4px;"><div class="mg-bar" data-w="${Math.round(g.shares[i] / max * 100)}" style="background:${g.shares[i] === max ? '#ff3b30' : '#5e35b1'}; height:100%; width:${fresh ? 0 : Math.round(g.shares[i] / max * 100)}%; transition:width 1.2s ease-out;"></div></div>
+            </div>`).join('');
+    }
+    if (g.type === 'draw') {
+        const drawn = Object.fromEntries((g.drawn || []).map(d => [d.email, d]));
+        const mineLeft = g.status === 'open' && g.participants.includes(myEmail) && !drawn[myEmail];
+        body = `<div style="font-size:13px; color:#4e5968; margin-bottom:12px;">'${escapeHtml(g.prize)}' 제비 <b>${g.prize_count}장</b> / 전체 ${g.participants.length}장 · ${g.status === 'open' ? `남은 제비 ${g.participants.length - (g.draw_count || 0)}장` : '마감'}</div>` +
+            g.participants.map((e, i) => {
+                const d = drawn[e];
+                const tag = !d ? '<span style="color:#8b95a1;">아직 안 뽑음</span>' : d.win ? `<span style="color:#ff3b30; font-weight:bold;">🎉 ${escapeHtml(g.prize)}${d.auto ? ' (자동)' : ''}</span>` : `<span style="color:#2e7d32;">😮‍💨 통과${d.auto ? ' (자동)' : ''}</span>`;
+                return `<div style="display:flex; justify-content:space-between; padding:10px 12px; background:#f9fafb; border-radius:10px; margin-bottom:6px; font-size:13px;"><b>${escapeHtml(names[i])}</b>${tag}</div>`;
+            }).join('') +
+            (mineLeft ? `<button onclick="drawLot('${g.id}')" style="width:100%; margin-top:10px; background:#5e35b1; color:white; border:none; padding:14px; border-radius:12px; font-weight:bold; font-size:15px; cursor:pointer;">🎟️ 제비 뽑기</button>` : '') +
+            (g.status === 'open' ? `<div style="font-size:11px; color:#8b95a1; margin-top:10px; text-align:center;">24시간 안에 안 뽑으면 남은 제비가 자동으로 정해져요.</div>` : '');
+    }
+    mgModal().innerHTML = mgShell(`
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;"><h3 style="margin:0; color:#333d4b;">${info.icon} ${info.name}${g.title ? ` · ${escapeHtml(g.title)}` : ''}</h3><button onclick="closeMinigame()" style="background:none; border:none; font-size:20px; cursor:pointer;">✕</button></div>
+        ${body}`);
+    if (g.type === 'split' && fresh) setTimeout(() => document.querySelectorAll('.mg-bar').forEach(b => b.style.width = b.dataset.w + '%'), 50);
+    if (g.type === 'ladder' && fresh) setTimeout(playLadder, 300);
+}
+
+// 사다리 그리기: 세로줄 + 서버가 정한 가로줄, 참가자별 경로는 애니메이션으로
+const LADDER_COLORS = ['#ff3b30', '#3182f6', '#2e7d32', '#f39c12', '#8e24aa', '#00acc1', '#e91e63', '#6d4c41', '#546e7a', '#c0ca33'];
+function ladderGeometry(g) {
+    const n = g.participants.length, W = 340, colGap = W / n, rowH = 22, top = 34;
+    const x = (c) => colGap * (c + 0.5);
+    const y = (r) => top + 10 + r * rowH;
+    const bottom = y(g.ladder.rows - 1) + 20;
+    return { n, W, x, y, top, bottom, H: bottom + 34 };
+}
+function ladderSvg(g, names) {
+    const G = ladderGeometry(g);
+    const cut = (s) => s.length > 5 ? s.slice(0, 5) + '…' : s;
+    let svg = `<svg id="mg-ladder" viewBox="0 0 ${G.W} ${G.H}" style="width:100%; background:#fafafa; border-radius:12px;">`;
+    for (let c = 0; c < G.n; c++) {
+        svg += `<line x1="${G.x(c)}" y1="${G.top}" x2="${G.x(c)}" y2="${G.bottom}" stroke="#c7ccd1" stroke-width="3"/>`;
+        svg += `<text x="${G.x(c)}" y="22" text-anchor="middle" font-size="12" font-weight="bold" fill="${LADDER_COLORS[c % 10]}">${escapeHtml(cut(names[c]))}</text>`;
+        svg += `<text x="${G.x(c)}" y="${G.bottom + 22}" text-anchor="middle" font-size="12" font-weight="bold" fill="#333d4b">${escapeHtml(cut(g.results[c]))}</text>`;
+    }
+    g.ladder.rungs.forEach(([r, c]) => { svg += `<line x1="${G.x(c)}" y1="${G.y(r)}" x2="${G.x(c + 1)}" y2="${G.y(r)}" stroke="#c7ccd1" stroke-width="3"/>`; });
+    g.participants.forEach((_, i) => { svg += `<polyline class="mg-path" data-i="${i}" points="${ladderPath(g, i, G)}" fill="none" stroke="${LADDER_COLORS[i % 10]}" stroke-width="4" stroke-linejoin="round" opacity="0"/>`; });
+    return svg + '</svg>';
+}
+function ladderPath(g, start, G) {
+    const rungs = new Set(g.ladder.rungs.map(([r, c]) => `${r},${c}`));
+    let col = start; const pts = [[G.x(col), G.top]];
+    for (let r = 0; r < g.ladder.rows; r++) {
+        if (rungs.has(`${r},${col}`)) { pts.push([G.x(col), G.y(r)]); col += 1; pts.push([G.x(col), G.y(r)]); }
+        else if (rungs.has(`${r},${col - 1}`)) { pts.push([G.x(col), G.y(r)]); col -= 1; pts.push([G.x(col), G.y(r)]); }
+    }
+    pts.push([G.x(col), G.bottom]);
+    return pts.map(p => p.join(',')).join(' ');
+}
+window.playLadder = function() {
+    const room = currentRoom(); const g = room && mgView && (room.minigames || []).find(x => x.id === mgView.gameId);
+    const paths = [...document.querySelectorAll('#mg-ladder .mg-path')];
+    const out = document.getElementById('mg-ladder-result');
+    if (!g || !out) return;
+    out.innerHTML = '';
+    paths.forEach(p => { const len = p.getTotalLength(); p.style.transition = 'none'; p.style.strokeDasharray = len; p.style.strokeDashoffset = len; p.style.opacity = 1; });
+    paths.forEach((p, i) => setTimeout(() => {
+        p.style.transition = 'stroke-dashoffset 1.1s ease-in-out'; p.style.strokeDashoffset = 0;
+        setTimeout(() => {
+            const nm = (g.names || {})[g.participants[i]] || '?';
+            out.insertAdjacentHTML('beforeend', `<div style="display:flex; justify-content:space-between; padding:8px 12px; background:#f9fafb; border-radius:10px; margin-bottom:6px; font-size:13px;"><b style="color:${LADDER_COLORS[i % 10]};">${escapeHtml(nm)}</b><b>${escapeHtml(g.outcome[i])}</b></div>`);
+        }, 1100);
+    }, i * 900));
 };

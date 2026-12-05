@@ -178,6 +178,13 @@ async def run_background_scheduler():
                 if room_modified:
                     db["rooms"].update_one({"_id": room["_id"]}, {"$set": {"agendas": surviving_agendas}})
 
+            # 🎟️ 24시간 지난 제비뽑기는 남은 제비를 자동으로 나눠주고 마감합니다
+            expire_before = (datetime.utcnow() - timedelta(hours=MINIGAME_DRAW_HOURS)).isoformat()
+            for room in db["rooms"].find({"minigames": {"$elemMatch": {"type": "draw", "status": "open", "created_at": {"$lt": expire_before}}}}, {"minigames": 1}):
+                for g in room.get("minigames", []):
+                    if g.get("type") == "draw" and g.get("status") == "open" and g.get("created_at", "") < expire_before:
+                        finish_draw(room["_id"], g, auto=True)
+
             # 🔥 3. 주간 클럽 미션 정산 및 신규 할당
             #    '오늘이 월요일인가'가 아니라 '이번 주 월요일 08시가 지났는데 아직 갱신 안 했나'로 검사합니다.
             #    (무료 서버가 월요일 내내 잠들어 있어도, 그 주에 처음 깨어났을 때 갱신·정산됩니다)
@@ -289,7 +296,7 @@ MISSIONS_POOL = [
     {"type": "club_savings", "name": "클럽 적금", "description": "클럽 금고에 포인트를 모으세요! 목표를 채우면 넣은 돈 + 이자 20%, 실패해도 원금은 돌려받아요.", "base_target_per_user": 2000, "unit": "p", "reward_points": 2400, "reward_tickets": 0},
     {"type": "all_attend_days", "name": "전원 출석의 날", "description": "클럽원 80% 이상이 클럽 출석한 날을 5일 만드세요! 보상은 각자 출석한 날 수만큼 나눠요.", "fixed_target": 5, "unit": "일", "reward_points": 1000, "reward_tickets": 0},
     {"type": "diverse_eval", "name": "골고루 평가", "description": "한 사람만 말고, 이 클럽의 여러 친구에게 골고루 평가권을 써보세요!", "base_target_per_user": 2, "unit": "명", "reward_points": 800, "reward_tickets": 0},
-    {"type": "minigame_play", "name": "운명 공동체", "description": "클럽 미니게임에 참가하세요! (하루 1번만 인정)", "base_target_per_user": 3, "unit": "회", "reward_points": 800, "reward_tickets": 0, "enabled": False},
+    {"type": "minigame_play", "name": "운명 공동체", "description": "클럽 미니게임에 참가하세요! (하루 1번만 인정)", "base_target_per_user": 3, "unit": "회", "reward_points": 800, "reward_tickets": 0},
 ]
 
 PERFECT_ATTENDANCE_BONUS = 1.5   # 클럽 출석 미션: 7일 개근한 사람의 보상 배수
@@ -394,7 +401,7 @@ class PushSubscriptionData(BaseModel):
     expirationTime: str | None = None
     keys: dict
 
-api_cooldowns = { "chat": {}, "evaluate": {}, "agenda": {}, "join": {}, "gamble": {} }
+api_cooldowns = { "chat": {}, "evaluate": {}, "agenda": {}, "join": {}, "gamble": {}, "minigame": {}, "draw": {} }
 
 def is_spamming(email: str, action_type: str, cooldown_seconds: int) -> bool:
     now = datetime.utcnow()
@@ -772,6 +779,7 @@ def get_user_data(authorization: str = Header(None)):
             "i_attended_today": email in today_attended,
             "club_score": room.get("club_score", 0),
             "last_week_result": room.get("last_week_result"),
+            "minigames": [minigame_for_client(g) for g in room.get("minigames", [])[-10:]][::-1],  # 최신순
         })
 
     # 전국구 통합 랭킹 Top 10 가공
@@ -1550,6 +1558,188 @@ def room_gamble(data: GambleData, authorization: str = Header(None)):
     db["rooms"].update_one({"_id": data.room_code}, {"$push": {"messages": {"$each": [{"sender_email": "system", "sender_name": "시스템", "message": chat_msg, "timestamp": datetime.utcnow().isoformat()}], "$slice": -MAX_ROOM_MESSAGES}}})
 
     return {"status": "success", "message": msg}
+
+
+# ===================== 🎮 클럽 미니게임 (사다리타기 · 제비뽑기 · N빵 룰렛) =====================
+# 🔒 랜덤 결과는 항상 서버가 정합니다. (화면에서 정하면 조작할 수 있으므로)
+MINIGAME_MAX_PLAYERS = 10
+MINIGAME_KEEP = 20          # 클럽마다 최근 게임 20개만 보관
+MINIGAME_DRAW_HOURS = 24    # 제비뽑기 마감 시간
+MINIGAME_TEXT_MAX = 20
+
+
+def make_ladder(n: int) -> dict:
+    """n줄 사다리를 만듭니다. 같은 높이에 가로줄이 붙어 있지 않게, 이웃한 줄 사이엔 가로줄이 최소 1개 있게."""
+    rows = max(8, n * 2)
+    while True:
+        rungs = []
+        for r in range(rows):
+            prev = -2
+            for c in range(n - 1):
+                if c != prev + 1 and random.random() < 0.45:
+                    rungs.append([r, c]); prev = c
+        if all(any(c == k for _, c in rungs) for k in range(n - 1)): break
+    rung_set = {(r, c) for r, c in rungs}
+    ends = []
+    for start in range(n):
+        col = start
+        for r in range(rows):
+            if (r, col) in rung_set: col += 1
+            elif (r, col - 1) in rung_set: col -= 1
+        ends.append(col)
+    return {"rows": rows, "rungs": rungs, "ends": ends}
+
+
+def split_amount(total: int, n: int) -> list:
+    """총액을 n명에게 100원 단위로 랜덤하게 나눕니다. (합계는 항상 총액과 같음)"""
+    units = total // 100
+    weights = [random.random() for _ in range(n)]
+    s = sum(weights) or 1
+    shares = [int(units * w / s) for w in weights]
+    for i in random.sample(range(n), n)[: units - sum(shares)]: shares[i] += 1  # 남은 100원 조각을 랜덤하게 배분
+    return [x * 100 for x in shares]
+
+
+def minigame_for_client(g: dict) -> dict:
+    """화면에 보낼 게임 정보. 🔒 제비뽑기의 아직 안 뽑은 제비(tickets)는 절대 내려주지 않습니다."""
+    return {k: v for k, v in g.items() if k != "tickets"}
+
+
+def room_system_message(room_code: str, text: str):
+    db["rooms"].update_one({"_id": room_code}, {"$push": {"messages": {"$each": [{"sender_email": "system", "sender_name": "시스템", "message": text, "is_megaphone": False, "timestamp": datetime.utcnow().isoformat()}], "$slice": -MAX_ROOM_MESSAGES}}})
+
+
+def count_minigame_mission(room_code: str, emails):
+    """'운명 공동체' 미션: 미니게임 참가를 하루 1번씩 셉니다."""
+    day = club_day_key(datetime.utcnow() + timedelta(hours=9))
+    for e in emails:
+        update_mission_progress(e, "minigame_play", 1, room_code, unique_key=day)
+
+
+def finish_draw(room_code: str, game: dict, auto: bool = False):
+    """제비뽑기 마감: (자동 마감이면) 안 뽑은 사람에게 남은 제비를 나눠주고 결과를 라운지에 남깁니다."""
+    drawn = list(game.get("drawn", []))
+    if auto:
+        done = {d["email"] for d in drawn}
+        tickets = game.get("tickets", [])
+        for i, e in enumerate([p for p in game["participants"] if p not in done]):
+            drawn.append({"email": e, "win": tickets[len(game.get("drawn", [])) + i], "auto": True})
+    res = db["rooms"].update_one(
+        {"_id": room_code, "minigames": {"$elemMatch": {"id": game["id"], "status": "open"}}},
+        {"$set": {"minigames.$.status": "done", "minigames.$.drawn": drawn, "minigames.$.draw_count": len(drawn)}}
+    )
+    if res.modified_count == 0: return  # 이미 다른 요청이 마감함
+    names = game.get("names", {})
+    winners = [names.get(d["email"], "?") for d in drawn if d["win"]]
+    room_system_message(room_code, f"🎟️ [제비뽑기 결과] '{game['prize']}' 당첨: {', '.join(winners)}" + (" (24시간이 지나 남은 제비는 자동으로 뽑았어요)" if auto else ""))
+
+
+class MinigameCreateData(BaseModel):
+    room_code: str
+    type: str                                   # ladder / draw / split
+    participants: list[str]
+    results: list[str] = []                     # 사다리: 결과 칸 (참가자 수만큼)
+    prize: str = ""                             # 제비뽑기: 당첨 문구 (예: 밥값)
+    prize_count: int = 1                        # 제비뽑기: 당첨 장수
+    total: int = 0                              # N빵 룰렛: 총 금액(원)
+    title: str = ""                             # 게임 제목 (선택)
+
+class MinigameDrawData(BaseModel):
+    room_code: str
+    game_id: str
+
+
+@app.post("/api/room/minigame/create")
+def create_minigame(data: MinigameCreateData, authorization: str = Header(None)):
+    email = verify_google_token(authorization)
+    if not email: return {"status": "error", "message": "인증 실패"}
+    if is_spamming(email, "minigame", 5): return {"status": "error", "message": "게임은 5초에 한 번만 만들 수 있어요."}
+    room = db["rooms"].find_one({"_id": data.room_code, "members": email}, {"members": 1})
+    if not room: return {"status": "error", "message": "클럽 멤버가 아닙니다."}
+    if data.type not in ("ladder", "draw", "split"): return {"status": "error", "message": "알 수 없는 게임이에요."}
+
+    # 🔒 참가자는 이 클럽 멤버만, 중복 없이 2~10명
+    participants = []
+    for p in data.participants:
+        p = str(p).strip().lower()
+        if p in room["members"] and p not in participants: participants.append(p)
+    n = len(participants)
+    if n < 2 or n > MINIGAME_MAX_PLAYERS: return {"status": "error", "message": f"참가자는 2~{MINIGAME_MAX_PLAYERS}명이어야 해요."}
+
+    profiles = {u["_id"]: u.get("profile", {}).get("name", "알 수 없음") for u in db["users"].find({"_id": {"$in": participants + [email]}}, {"profile.name": 1})}
+    names = {p: profiles.get(p, "알 수 없음") for p in participants}
+    title = data.title.strip()[:MINIGAME_TEXT_MAX]
+    game = {"id": str(uuid.uuid4()), "type": data.type, "creator_email": email, "creator_name": profiles.get(email, "알 수 없음"),
+            "participants": participants, "names": names, "title": title, "created_at": datetime.utcnow().isoformat()}
+    # 이름은 화면에 그대로 쓰이므로 순서 리스트도 같이 둡니다 (이메일에 '.'이 있어 DB 키로 쓰기 불편)
+    order_names = [names[p] for p in participants]
+
+    if data.type == "ladder":
+        results = [str(r).strip()[:MINIGAME_TEXT_MAX] for r in data.results][:n]
+        results += [""] * (n - len(results))
+        results = [r or "통과" for r in results]
+        ladder = make_ladder(n)
+        outcome = [results[ladder["ends"][i]] for i in range(n)]
+        game.update({"status": "done", "results": results, "ladder": ladder, "outcome": outcome})
+        summary = ", ".join(f"{order_names[i]} → {outcome[i]}" for i in range(n))
+        msg = f"🪜 [사다리타기{(' · ' + title) if title else ''}] {summary}"
+    elif data.type == "draw":
+        prize = data.prize.strip()[:MINIGAME_TEXT_MAX] or "당첨"
+        k = data.prize_count
+        if k < 1 or k >= n: return {"status": "error", "message": f"당첨은 1~{n - 1}장이어야 해요."}
+        tickets = [True] * k + [False] * (n - k)
+        random.shuffle(tickets)
+        game.update({"status": "open", "prize": prize, "prize_count": k, "tickets": tickets, "drawn": [], "draw_count": 0,
+                     "ends_at": (datetime.utcnow() + timedelta(hours=MINIGAME_DRAW_HOURS)).isoformat() + "Z"})
+        msg = f"🎟️ [제비뽑기] {game['creator_name']}님이 '{prize}' {k}장이 든 제비뽑기를 열었어요! 참가자: {', '.join(order_names)} (24시간 안에 뽑아주세요)"
+    else:
+        if data.total < 100 or data.total > 10_000_000 or data.total % 100 != 0:
+            return {"status": "error", "message": "총 금액은 100원 단위로 100원 ~ 1,000만 원까지 넣을 수 있어요."}
+        shares = split_amount(data.total, n)
+        game.update({"status": "done", "total": data.total, "shares": shares})
+        summary = ", ".join(f"{order_names[i]} {shares[i]:,}원" for i in range(n))
+        msg = f"🍽️ [N빵 룰렛{(' · ' + title) if title else ''}] 총 {data.total:,}원 → {summary}"
+
+    db["rooms"].update_one({"_id": data.room_code}, {"$push": {"minigames": {"$each": [game], "$slice": -MINIGAME_KEEP}}})
+    room_system_message(data.room_code, msg)
+    # 사다리·N빵은 만들자마자 모두 참가한 것, 제비뽑기는 각자 뽑을 때 셉니다
+    if data.type != "draw": count_minigame_mission(data.room_code, participants)
+    return {"status": "success", "message": "게임 결과가 나왔어요!" if data.type != "draw" else "제비뽑기를 열었어요! 참가자들이 뽑을 차례예요.", "game": minigame_for_client(game)}
+
+
+@app.post("/api/room/minigame/draw")
+def draw_lot(data: MinigameDrawData, authorization: str = Header(None)):
+    email = verify_google_token(authorization)
+    if not email: return {"status": "error", "message": "인증 실패"}
+    if is_spamming(email, "draw", 1): return {"status": "error", "message": "천천히 뽑아주세요."}
+    for _ in range(30):
+        room = db["rooms"].find_one({"_id": data.room_code, "members": email}, {"minigames": 1})
+        if not room: return {"status": "error", "message": "클럽 멤버가 아닙니다."}
+        game = next((g for g in room.get("minigames", []) if g.get("id") == data.game_id and g.get("type") == "draw"), None)
+        if not game: return {"status": "error", "message": "게임을 찾을 수 없어요."}
+        if game.get("status") != "open": return {"status": "error", "message": "이미 끝난 제비뽑기예요."}
+        if email not in game["participants"]: return {"status": "error", "message": "이 제비뽑기의 참가자가 아니에요."}
+        if any(d["email"] == email for d in game.get("drawn", [])): return {"status": "error", "message": "이미 뽑았어요!"}
+
+        k = game.get("draw_count", 0)
+        win = game["tickets"][k]
+        # 🔒 내가 읽은 뒤 아무도 안 뽑았을 때만 k번째 제비를 가져갑니다 (동시에 뽑아도 같은 제비 중복 없음)
+        res = db["rooms"].update_one(
+            {"_id": data.room_code, "minigames": {"$elemMatch": {"id": data.game_id, "status": "open", "draw_count": k}}},
+            {"$push": {"minigames.$.drawn": {"email": email, "win": win}}, "$inc": {"minigames.$.draw_count": 1}}
+        )
+        if res.modified_count == 1: break
+    else:
+        return {"status": "error", "message": "사람이 몰려서 실패했어요. 다시 뽑아주세요."}
+
+    name = game["names"].get(email, "?")
+    room_system_message(data.room_code, f"🎟️ {name}님이 제비를 뽑았어요 → {'🎉 ' + game['prize'] + ' 당첨!' if win else '😮‍💨 통과'}")
+    count_minigame_mission(data.room_code, [email])
+    if k + 1 >= len(game["participants"]):
+        game["drawn"] = game.get("drawn", []) + [{"email": email, "win": win}]
+        finish_draw(data.room_code, game)
+    return {"status": "success", "win": win, "prize": game["prize"], "message": f"🎉 '{game['prize']}' 당첨!" if win else "😮‍💨 통과! 살았다"}
+
 
 class RoomCodeData(BaseModel):
     room_code: str
