@@ -1194,10 +1194,15 @@ def join_room(data: RoomData, authorization: str = Header(None)):
     email = verify_google_token(authorization)
     if not email or email != data.email.strip().lower(): return {"status": "error", "message": "인증 실패"}
     if is_spamming(email, "join", 2): return {"status": "error", "message": "방 입장 시도가 너무 빠릅니다. 잠시 후 시도해 주세요."}
-    room = db["rooms"].find_one({"_id": data.room_code})
+    # 방 코드는 대소문자를 구분합니다(8자리 영문 대소문자+숫자). 예전 6자리 코드는 대문자뿐이라 소문자로 입력해도 찾아줍니다.
+    code = data.room_code.strip()
+    if not code or len(code) > 20: return {"status": "error", "message": "존재하지 않는 코드입니다."}
+    room = db["rooms"].find_one({"_id": code})
+    if not room and code.upper() != code: room = db["rooms"].find_one({"_id": code.upper()})
     if not room: return {"status": "error", "message": "존재하지 않는 코드입니다."}
-    if email not in room.get("members", []): db["rooms"].update_one({"_id": data.room_code}, {"$push": {"members": email}})
-    return {"status": "success"}
+    code = room["_id"]
+    if email not in room.get("members", []): db["rooms"].update_one({"_id": code}, {"$addToSet": {"members": email}})
+    return {"status": "success", "room_code": code}
 
 @app.post("/api/room/leave")
 def leave_room(data: RoomData, authorization: str = Header(None)):
