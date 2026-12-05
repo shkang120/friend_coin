@@ -145,13 +145,16 @@ const DEFAULT_AVATARS = [ 'https://api.dicebear.com/7.x/bottts/svg?seed=Felix&ba
 
 function showToast(msg) { const toast = document.getElementById('toast'); if(toast) { toast.textContent = msg; toast.classList.add('show'); setTimeout(() => { toast.classList.remove('show'); }, 3000); } }
 
-window.copyInviteLink = function(code) { 
-    const link = window.location.origin + '/?join=' + code; 
-    if (navigator.clipboard && window.isSecureContext) { 
-        navigator.clipboard.writeText(link).then(() => showToast("🔗 카톡에 붙여넣기 하세요! 링크 복사 완료!")); 
-    } else { 
-        const textArea = document.createElement("textarea"); textArea.value = link; document.body.appendChild(textArea); textArea.select(); document.execCommand("Copy"); textArea.remove(); showToast("🔗 카톡에 붙여넣기 하세요! 링크 복사 완료!"); 
-    } 
+window.copyInviteLink = function(code) {
+    const link = window.location.origin + '/?join=' + encodeURIComponent(code);
+    const room = myRooms.find(r => r.room_code === code);
+    const roomName = room ? room.room_name : '';
+    const text = `💰 친구코인 ${roomName ? `[${roomName}] ` : ''}클럽에 초대할게!\n👉 ${link}\n🔑 초대 코드: ${code}`;
+    if (navigator.clipboard && window.isSecureContext) {
+        navigator.clipboard.writeText(text).then(() => showToast("🔗 초대 문구 복사 완료! 카톡에 붙여넣기 하세요"));
+    } else {
+        const textArea = document.createElement("textarea"); textArea.value = text; document.body.appendChild(textArea); textArea.select(); document.execCommand("Copy"); textArea.remove(); showToast("🔗 초대 문구 복사 완료! 카톡에 붙여넣기 하세요");
+    }
 };
 
 function getAvatarHtml(person, size = 'small') { 
@@ -1164,15 +1167,18 @@ function exitRoomView() { currentRoomCode = null; renderHome(); }
 
 async function joinExistingRoom(codeParam = null) { 
     const code = codeParam || prompt("초대 코드를 입력하세요:"); 
-    if(!code || code.trim() === "") return; 
+    if(!code || code.trim() === "") return;
+    // 초대 링크(?join=코드)는 성공·실패와 상관없이 한 번만 처리하도록 주소에서 지웁니다.
+    if (codeParam) window.history.replaceState({}, document.title, window.location.pathname);
     showLoading();
-    try { 
-        const res = await fetch(`${BACKEND_URL}/api/room/join`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${localStorage.getItem('fc_id_token')}` }, body: JSON.stringify({ email: myEmail, room_code: code.trim().toUpperCase() }) }); 
-        const data = await res.json(); 
-        if(data.status === 'error') { if (!codeParam) alert(data.message); return; } 
-        if (!codeParam) alert(`🚪 입장 성공!`); 
-        window.history.replaceState({}, document.title, window.location.pathname);
-        await forceSync(); triggerConfetti();
+    try {
+        // 방 코드는 대소문자를 구분하므로 그대로 보냅니다.
+        const res = await fetch(`${BACKEND_URL}/api/room/join`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${localStorage.getItem('fc_id_token')}` }, body: JSON.stringify({ email: myEmail, room_code: code.trim() }) });
+        const data = await res.json();
+        if(data.status === 'error') { alert(codeParam ? `초대 링크로 입장하지 못했어요.\n${data.message}` : data.message); return; }
+        await forceSync();
+        switchTab('home'); enterRoom(data.room_code || code.trim());
+        showToast("🚪 클럽에 입장했어요!"); triggerConfetti();
     } catch(err) { alert("서버 오류"); } finally { hideLoading(); }
 }
 
