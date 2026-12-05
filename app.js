@@ -139,7 +139,7 @@ function getYesterdayClosePrice(profile) {
 }
 
 const defaultProfile = { name: "", profileImage: "", emoji: "👨‍💻", price: 20000, basePrice: 20000, maxPrice: 20000, status: 'active', goodTickets: 2, badTickets: 2, lastDailyAttendance: null, weeklyTicketsClaimed: false, lastDailyAdBonus: null, lastAdTicketMonday: null, badges: [], stats: { goodGiven: 0, badGiven: 0, trialCount: 0 }, isVIP: false, nameColor: "#333d4b", priceHistory: [], timeHistory: [], pending_evals: [], defense_count: 0, defense_month: "", roomAliases: {}, shieldCount: 0, anonTickets: 0, profileTheme: 'none', ownedThemes: ['none'] };
-let myProfile = null; let myNotifications = []; let myRooms = []; let globalRanking = []; let currentRoomCode = null; let currentAdRewardType = null; let adInterval = null; let currentSelectedFriend = null; let evalState = { type: null, intensity: null, p1: 0, p2: 0, p3: 0 }; let calYear = new Date().getFullYear(); let calMonth = new Date().getMonth(); let calSelectedDate = getFormattedDate(new Date());
+let myProfile = null; let myNotifications = []; let myRooms = []; let globalRanking = []; let clubRanking = []; let myClubRanks = []; let rankingTab = 'user'; let currentRoomCode = null; let currentAdRewardType = null; let adInterval = null; let currentSelectedFriend = null; let evalState = { type: null, intensity: null, p1: 0, p2: 0, p3: 0 }; let calYear = new Date().getFullYear(); let calMonth = new Date().getMonth(); let calSelectedDate = getFormattedDate(new Date());
 
 const DEFAULT_AVATARS = [ 'https://api.dicebear.com/7.x/bottts/svg?seed=Felix&backgroundColor=b6e3f4', 'https://api.dicebear.com/7.x/bottts/svg?seed=Aneka&backgroundColor=c0aede', 'https://api.dicebear.com/7.x/bottts/svg?seed=Oliver&backgroundColor=ffd5dc', 'https://api.dicebear.com/7.x/bottts/svg?seed=Sophie&backgroundColor=d1d4f9', 'https://api.dicebear.com/7.x/bottts/svg?seed=Jack&backgroundColor=ffdfbf', 'https://api.dicebear.com/7.x/bottts/svg?seed=Mia&backgroundColor=b6e3f4', 'https://api.dicebear.com/7.x/bottts/svg?seed=Leo&backgroundColor=c0aede', 'https://api.dicebear.com/7.x/bottts/svg?seed=Chloe&backgroundColor=ffd5dc', 'https://api.dicebear.com/7.x/bottts/svg?seed=Sam&backgroundColor=d1d4f9', 'https://api.dicebear.com/7.x/bottts/svg?seed=Zoe&backgroundColor=ffdfbf' ];
 
@@ -297,12 +297,19 @@ window.rollDice = async function() {
 
 // ===== 주간 클럽 미션 카드 =====
 const MISSION_HINTS = {
-    use_eval_tickets: "친구에게 호평·악평을 하면 1회씩 올라가요.",
+    club_attendance: "아래 📅 출석 버튼을 하루 1번 누르면 1회씩 올라가요. (매일 아침 8시 초기화) 7일 개근하면 보상 1.5배!",
+    use_eval_tickets: "이 클럽 친구에게 호평·악평권을 쓰면 1회씩 올라가요. (평가권은 모든 클럽 공용)",
+    use_megaphone: "이 클럽 라운지에서 📢 클럽 확성기로 메시지를 보내면 1회씩 올라가요.",
+    gamble_play: "이 클럽 라운지 🎲 도박장에서 배팅하면 이기든 지든 1판씩 올라가요.",
+    club_savings: "아래 🐷 적금 버튼으로 포인트를 넣어요. 성공하면 넣은 돈 + 이자 20%, 실패해도 원금은 돌려받아요.",
+    all_attend_days: "클럽원 80% 이상이 📅 클럽 출석한 날이 1일씩 쌓여요. 보상은 각자 출석한 날 수만큼 나눠요.",
+    diverse_eval: "이 클럽에서 평가한 '서로 다른 친구' 수만큼 올라가요. 같은 친구를 여러 번 평가해도 1명이에요.",
+    minigame_play: "클럽 미니게임에 참가하면 하루 1번 올라가요.",
+    // (이전 버전 미션: 이번 주까지만 보일 수 있어요)
     participate_vote: "주주총회의 재판·투표에 참여하면 1회씩 올라가요.",
     win_gamble: "라운지 🎲 주사위 도박장에서 이기면 1회씩 올라가요.",
-    buy_shop_item: "포인트·캐시 상점에서 아이템을 사면 1회씩 올라가요.",
-    daily_attendance: "매일 출석체크를 하면 1회씩 올라가요. (하루 1번)",
-    use_megaphone: "라운지에서 📢 클럽 확성기로 메시지를 보내면 1회씩 올라가요. (확성기는 상점에서 구매)",
+    buy_shop_item: "포인트 상점에서 쓴 포인트만큼 올라가요.",
+    daily_attendance: "출석체크와 광고 보상을 받을 때마다 1회씩 올라가요.",
     use_anon_ticket: "👻 익명 암살권을 써서 악평을 하면 1회씩 올라가요.",
     open_defense_trial: "받은 악평에 ⚖️ 이의제기 방어 재판을 열면 1회씩 올라가요."
 };
@@ -310,6 +317,12 @@ const MISSION_HINTS = {
 function missionPercent(m) {
     if (!m || !m.target_score) return 0;
     return Math.min(Math.floor((m.total_score / m.target_score) * 100), 100);
+}
+
+// 미션 단위에 맞게 숫자 표시 (예: 3회, 1,200p)
+function missionAmount(m, n) {
+    const unit = (m && m.unit) || "회";
+    return unit === "p" ? `${Math.floor(n || 0).toLocaleString()}p` : `${n || 0}${unit}`;
 }
 
 function formatRemaining(isoEnd) {
@@ -332,7 +345,10 @@ function renderMissionCard(room) {
     const pct = missionPercent(m);
     const done = m.total_score >= m.target_score;
     const mine = m.my_contribution || 0;
-    const myShare = m.total_score > 0 ? mine / m.total_score : 0;
+    const contribSum = Object.values(m.contributions || {}).reduce((a, c) => a + (c > 0 ? c : 0), 0);
+    // 보상은 '목표 달성 시점'의 기여 합계에서 내 몫만큼 (목표에 딱 닿으면 합계 = 목표. 전원 출석의 날만 출석일 합계 기준)
+    const shareBase = m.type === 'all_attend_days' ? contribSum : m.target_score;
+    const myShare = shareBase > 0 ? mine / shareBase : 0;
     const expectedP = Math.floor((m.reward_points || 0) * myShare);
     const expectedT = Math.floor((m.reward_tickets || 0) * myShare);
     const hint = MISSION_HINTS[m.type] || "";
@@ -340,13 +356,13 @@ function renderMissionCard(room) {
     // 참여자 기여도 (많이 한 순서)
     const nameOf = (email) => { const p = room.members.find(x => x.email === email); return p ? p.name : "나간 멤버"; };
     const chips = Object.entries(m.contributions || {}).filter(([, c]) => c > 0).sort((x, y) => y[1] - x[1]).map(([email, c]) =>
-        `<span style="background:rgba(255,255,255,${email === myEmail ? '0.35' : '0.18'}); padding:3px 8px; border-radius:10px; font-size:11px; font-weight:bold;">${escapeHtml(nameOf(email))} ${c}회</span>`
+        `<span style="background:rgba(255,255,255,${email === myEmail ? '0.35' : '0.18'}); padding:3px 8px; border-radius:10px; font-size:11px; font-weight:bold;">${escapeHtml(nameOf(email))} ${missionAmount(m, c)}</span>`
     ).join('');
 
     const rewardText = [m.reward_points ? `💰 ${Math.floor(m.reward_points).toLocaleString()}p` : "", m.reward_tickets ? `🎫 평가권 각 ${m.reward_tickets}장` : ""].filter(Boolean).join(" + ");
     const statusBox = done
         ? `<div style="background:rgba(255,255,255,0.95); color:#1565c0; border-radius:10px; padding:10px; font-size:12px; font-weight:bold; margin-top:12px; text-align:center;">🎉 목표 달성! 월요일 08시에 기여도만큼 보상이 지급돼요.<br><span style="font-weight:normal;">내 예상 보상: ${expectedP.toLocaleString()}p${expectedT ? ` / 평가권 각 ${expectedT}장` : ''}</span></div>`
-        : `<div style="font-size:12px; margin-top:12px; line-height:1.5;">🙋 내 기여: <b>${mine}회</b>${m.total_score > 0 ? ` (${Math.round(myShare * 100)}%) · 지금 달성하면 예상 보상 ${expectedP.toLocaleString()}p${expectedT ? ` / 평가권 각 ${expectedT}장` : ''}` : ' · 첫 기여를 해보세요!'}</div>`;
+        : `<div style="font-size:12px; margin-top:12px; line-height:1.5;">🙋 내 기여: <b>${missionAmount(m, mine)}</b>${contribSum > 0 ? ` (${Math.round(myShare * 100)}%) · 지금 달성하면 예상 보상 ${expectedP.toLocaleString()}p${expectedT ? ` / 평가권 각 ${expectedT}장` : ''}` : ' · 첫 기여를 해보세요!'}</div>`;
 
     return `
         <div id="mission-card" style="background: linear-gradient(135deg, #3182f6, #1565c0); border-radius:16px; padding:16px; margin-bottom:20px; color:white; box-shadow:0 4px 10px rgba(49,130,246,0.2);">
@@ -362,14 +378,47 @@ function renderMissionCard(room) {
             </div>
             <div style="display:flex; justify-content:space-between; font-size:12px; font-weight:bold;">
                 <span>${done ? '✅ 달성 완료' : `진행도 ${pct}%`}</span>
-                <span>${m.total_score} / ${m.target_score}회</span>
+                <span>${missionAmount(m, m.total_score)} / ${missionAmount(m, m.target_score)}</span>
             </div>
             <div style="font-size:11px; color:#e3f2fd; margin-top:8px;">🎁 달성 보상(기여도만큼 나눔): ${rewardText || '없음'}</div>
             ${chips ? `<div style="display:flex; flex-wrap:wrap; gap:6px; margin-top:10px;">${chips}</div>` : ''}
             ${statusBox}
+            ${m.type === 'club_savings' && !done ? `<button onclick="depositSavings()" style="width:100%; margin-top:10px; background:white; color:#1565c0; border:none; padding:10px; border-radius:10px; font-weight:bold; font-size:13px; cursor:pointer;">🐷 클럽 금고에 넣기 (남은 목표 ${missionAmount(m, m.target_score - m.total_score)})</button>` : ''}
         </div>
     `;
 }
+
+// 📅 클럽 출석 버튼 (클럽마다 하루 1번, 아침 8시 초기화)
+function renderClubAttendance(room) {
+    const count = (room.attendance_today || []).length, total = room.members.length;
+    const done = room.i_attended_today;
+    return `<button onclick="attendClub()" ${done ? 'disabled' : ''} style="width:100%; margin-bottom:20px; background:${done ? '#f2f4f6' : '#333d4b'}; color:${done ? '#8b95a1' : 'white'}; border:none; padding:12px; border-radius:12px; font-weight:bold; font-size:14px; cursor:${done ? 'default' : 'pointer'};">
+        ${done ? '✅ 오늘 클럽 출석 완료' : '📅 오늘 클럽 출석하기'} <span style="font-weight:normal; font-size:12px;">(오늘 ${count}/${total}명)</span></button>`;
+}
+
+async function postRoomAction(path, body) {
+    showLoading();
+    try {
+        const res = await fetch(`${BACKEND_URL}${path}`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${localStorage.getItem('fc_id_token')}` },
+            body: JSON.stringify(body)
+        });
+        const data = await res.json();
+        if (data.status === 'success') { showToast(data.message); await forceSync(); }
+        else alert(data.message);
+    } catch(e) { alert("통신 오류"); } finally { hideLoading(); }
+}
+
+window.attendClub = () => postRoomAction('/api/room/attend', { room_code: currentRoomCode });
+
+window.depositSavings = function() {
+    const input = prompt("클럽 금고에 넣을 포인트를 입력하세요. (100p 단위)\n목표를 채우면 월요일에 넣은 돈 + 이자 20%를 기여한 만큼 돌려받아요.\n실패해도 원금은 돌려받아요.");
+    if (!input) return;
+    const amount = parseInt(input.replace(/[^0-9]/g, ''), 10);
+    if (!amount || amount % 100 !== 0) { alert("100p 단위 숫자로 입력해 주세요."); return; }
+    postRoomAction('/api/room/savings', { room_code: currentRoomCode, amount });
+};
 
 function renderHome() {
     const list = document.getElementById('friend-list'); if(!list) return;
@@ -439,6 +488,7 @@ function renderHome() {
 
         // 🔥 2. 주간 미션 카드 (진척도·남은 시간·내 기여도·참여자)
         html += renderMissionCard(room);
+        html += renderClubAttendance(room);
 
         // 🔥 3. 여기서부터 다시 클럽 라운지 텍스트를 이어붙입니다. (수환님이 찾으신 세 줄이 안전하게 복구되었습니다!)
         html += `
@@ -971,7 +1021,7 @@ function renderProfile() {
 
 function renderRanking() {
     const container = document.getElementById('ranking-content');
-    if (!container || !myProfile || globalRanking.length === 0) return;
+    if (!container || !myProfile) return;
 
     const top10 = globalRanking.slice(0, 10);
     const createTotalRankCard = (p, index) => {
@@ -1014,13 +1064,48 @@ function renderRanking() {
         `;
     };
 
-    container.innerHTML = `
+    const tabBtn = (key, label) => `<button onclick="switchRankingTab('${key}')" style="flex:1; padding:10px; border:none; border-radius:10px; font-weight:bold; font-size:14px; cursor:pointer; background:${rankingTab === key ? '#333d4b' : 'transparent'}; color:${rankingTab === key ? 'white' : '#8b95a1'};">${label}</button>`;
+    const tabs = `<div style="display:flex; gap:6px; background:#f2f4f6; padding:4px; border-radius:12px; margin-bottom:15px;">${tabBtn('user', '👤 개인')}${tabBtn('club', '👥 클럽')}</div>`;
+    if (rankingTab === 'club') { container.innerHTML = tabs + renderClubRanking(); return; }
+
+    container.innerHTML = tabs + `
         <div style="background: white; border-radius: 16px; padding: 20px 15px; margin-bottom: 30px; box-shadow: 0 4px 12px rgba(0,0,0,0.05); border: 1px solid #eee;">
             <h3 style="margin-top: 0; color: #333d4b;">🌍 전국구 통합 랭킹 Top 10</h3>
             <p style="font-size:12px; color:#8b95a1; margin-bottom:20px;">모든 클럽의 주가가 합산된 실시간 순위보드입니다.</p>
             ${top10.map((p, i) => createTotalRankCard(p, i)).join('')}
         </div>
     `;
+}
+
+window.switchRankingTab = function(tab) { rankingTab = tab; renderRanking(); };
+
+// 👥 클럽 랭킹: 주간 미션 점수 누적 순위
+function renderClubRanking() {
+    const icon = (rank) => rank === 1 ? '🥇' : rank === 2 ? '🥈' : rank === 3 ? '🥉' : `<span style="color:#8b95a1; font-size:14px;">${rank || '-'}</span>`;
+    const lastWeek = (r) => r ? `<span style="font-size:11px; color:${r.success ? '#2e7d32' : '#8b95a1'};">지난주 ${r.success ? '✅ 달성' : '💦 실패'} +${r.score}점</span>` : '<span style="font-size:11px; color:#8b95a1;">아직 기록 없음</span>';
+    const row = (c, highlight) => `
+        <div style="display:flex; justify-content:space-between; align-items:center; padding:12px 10px; border-bottom:1px solid #f9fafb; border-radius:8px; ${highlight ? 'background:#f0f8ff;' : ''}">
+            <div style="display:flex; align-items:center; gap:10px;">
+                <span style="font-size:20px; width:24px; text-align:center;">${icon(c.rank)}</span>
+                <div>
+                    <div style="font-weight:bold; color:#333d4b; font-size:15px;">${escapeHtml(c.room_name)} ${highlight ? '<span style="font-size:11px; background:#3182f6; color:white; padding:2px 6px; border-radius:4px;">내 클럽</span>' : ''}</div>
+                    <div style="font-size:12px; color:#8b95a1;">👥 ${c.member_count}명 · ${lastWeek(c.last_week_result)}</div>
+                </div>
+            </div>
+            <div style="font-weight:bold; color:#333d4b;">${(c.club_score || 0).toLocaleString()}점</div>
+        </div>`;
+    const top = clubRanking.length ? clubRanking.map(c => row(c, c.is_mine)).join('') : '<div style="text-align:center; color:#8b95a1; font-size:13px; padding:20px 0;">아직 점수를 받은 클럽이 없어요.<br>매주 월요일 08시 미션 정산 때 점수가 쌓여요!</div>';
+    const mine = myClubRanks.length ? myClubRanks.map(c => row(c, true)).join('') : '<div style="color:#8b95a1; font-size:13px;">가입한 클럽이 없어요.</div>';
+    return `
+        <div style="background:white; border-radius:16px; padding:20px 15px; margin-bottom:15px; box-shadow:0 4px 12px rgba(0,0,0,0.05); border:1px solid #eee;">
+            <h3 style="margin-top:0; color:#333d4b;">👥 클럽 랭킹 Top 10</h3>
+            <p style="font-size:12px; color:#8b95a1; margin-bottom:15px; line-height:1.5;">주간 미션을 잘 해낼수록 점수가 쌓여요.<br>(달성 100점 + 빨리 달성 최대 60점 + 다 같이 참여 최대 40점) × 인원 배수</p>
+            ${top}
+        </div>
+        <div style="background:white; border-radius:16px; padding:20px 15px; margin-bottom:30px; box-shadow:0 4px 12px rgba(0,0,0,0.05); border:1px solid #eee;">
+            <h3 style="margin-top:0; color:#333d4b; font-size:16px;">🏠 내 클럽 순위</h3>
+            ${mine}
+        </div>`;
 }
 
 // 🔥 변경됨: 알림함 상단의 푸시 알림 버튼을 제거 (설정창으로 이동)
@@ -1226,7 +1311,7 @@ async function submitEvaluation(evalType, intensity) {
     try {
         const res = await fetch(`${BACKEND_URL}/api/evaluate`, { 
             method: 'POST', headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${localStorage.getItem('fc_id_token')}` }, 
-            body: JSON.stringify({ evaluator_email: myEmail, target_email: currentSelectedFriend.email, eval_type: evalType, intensity: intensity, reason: reasonText, is_anonymous: isAnonymous }) 
+            body: JSON.stringify({ evaluator_email: myEmail, target_email: currentSelectedFriend.email, eval_type: evalType, intensity: intensity, reason: reasonText, is_anonymous: isAnonymous, room_code: currentRoomCode || "" }) 
         });
         const data = await res.json(); 
         if (data.status === 'success') { 
@@ -1458,7 +1543,7 @@ async function handleCredentialResponse(response) {
         if (loginIntent === 'login' && serverData.isNewUser) { alert("가입 정보가 없습니다. 새로 시작하기를 이용해 주세요."); localStorage.clear(); location.reload(); return; }
         myEmail = tempEmail;
         if (serverData.isNewUser) { showNicknameSetupScreen(responsePayload.picture); } 
-        else { myProfile = serverData.profile; myUsername = myProfile.name; localStorage.setItem('fc_username', myUsername); myNotifications = serverData.noti || []; myRooms = serverData.my_rooms || []; globalRanking = serverData.global_ranking || []; globalMegaphone = serverData.megaphone_msg || ""; if(overlay) overlay.remove(); finishSetup(); }
+        else { myProfile = serverData.profile; myUsername = myProfile.name; localStorage.setItem('fc_username', myUsername); myNotifications = serverData.noti || []; myRooms = serverData.my_rooms || []; globalRanking = serverData.global_ranking || []; clubRanking = serverData.club_ranking || []; myClubRanks = serverData.my_club_ranks || []; globalMegaphone = serverData.megaphone_msg || ""; if(overlay) overlay.remove(); finishSetup(); }
     } catch(err) { alert("연결 실패"); localStorage.clear(); location.reload(); }
 }
 function handleLogout() { localStorage.clear(); location.reload(); }
@@ -1473,7 +1558,7 @@ async function initializeApp() {
         const serverResponse = await fetch(`${BACKEND_URL}/api/data?t=${new Date().getTime()}`, { headers: { "Authorization": `Bearer ${token}`, "Cache-Control": "no-cache" } }); 
         const serverData = await serverResponse.json(); 
         if (serverData.status === 'unauthenticated' || serverData.isNewUser) { showLoginScreen(); return; } 
-        myProfile = serverData.profile; myEmail = localStorage.getItem('fc_email'); myUsername = myProfile.name; myNotifications = serverData.noti || []; myRooms = serverData.my_rooms || []; globalRanking = serverData.global_ranking || []; globalMegaphone = serverData.megaphone_msg || "";
+        myProfile = serverData.profile; myEmail = localStorage.getItem('fc_email'); myUsername = myProfile.name; myNotifications = serverData.noti || []; myRooms = serverData.my_rooms || []; globalRanking = serverData.global_ranking || []; clubRanking = serverData.club_ranking || []; myClubRanks = serverData.my_club_ranks || []; globalMegaphone = serverData.megaphone_msg || "";
         const overlay = document.getElementById('login-overlay'); if(overlay) overlay.remove(); finishSetup();
         // 🔥 전광판 스크롤 속도 최적화 CSS 강제 주입
         const tickerSpeedStyle = document.createElement('style');
@@ -1491,7 +1576,7 @@ async function forceSync() {
         const res = await fetch(`${BACKEND_URL}/api/data?t=${new Date().getTime()}`, { headers: { "Authorization": `Bearer ${localStorage.getItem('fc_id_token')}`, "Cache-Control": "no-cache" } });
         const data = await res.json();
         if(data.status === 'unauthenticated' || data.isNewUser) { isSyncing = false; return; }
-        myProfile = data.profile; myNotifications = data.noti || []; myRooms = data.my_rooms || []; globalRanking = data.global_ranking || []; globalMegaphone = data.megaphone_msg || "";
+        myProfile = data.profile; myNotifications = data.noti || []; myRooms = data.my_rooms || []; globalRanking = data.global_ranking || []; clubRanking = data.club_ranking || []; myClubRanks = data.my_club_ranks || []; globalMegaphone = data.megaphone_msg || "";
         const activeView = document.querySelector('.view-active');
         if(activeView) {
             const chatInput = document.getElementById('chat-input'); const isChatFocused = chatInput && document.activeElement === chatInput; const currentChatText = chatInput ? chatInput.value : '';
