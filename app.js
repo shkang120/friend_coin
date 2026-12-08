@@ -297,7 +297,7 @@ const MISSION_HINTS = {
     use_eval_tickets: "이 클럽 친구에게 호평·악평권을 쓰면 1회씩 올라가요. (평가권은 모든 클럽 공용)",
     use_megaphone: "이 클럽 라운지에서 📢 클럽 확성기로 메시지를 보내면 1회씩 올라가요.",
     gamble_play: "클럽 미니게임의 🎮 게임하기 → 🎲 홀짝 도박에서 배팅하면 이기든 지든 1판씩 올라가요.",
-    club_savings: "아래 🐷 적금 버튼으로 포인트를 넣어요. 성공하면 넣은 돈 + 이자 20%, 실패해도 원금은 돌려받아요.",
+    club_savings: "아래 🐷 적금 버튼으로 포인트를 넣어요. 1인은 목표의 절반까지, 하루 1,000p까지! 성공하면 넣은 돈 + 이자 20%, 실패해도 원금은 돌려받아요.",
     all_attend_days: "클럽원 80% 이상이 📅 클럽 출석한 날이 1일씩 쌓여요. 보상은 각자 출석한 날 수만큼 나눠요.",
     diverse_eval: "이 클럽에서 평가한 '서로 다른 친구' 수만큼 올라가요. 같은 친구를 여러 번 평가해도 1명이에요.",
     minigame_play: "클럽 미니게임에 참가하면 하루 1번 올라가요.",
@@ -379,7 +379,7 @@ function renderMissionCard(room) {
             <div style="font-size:11px; color:#e3f2fd; margin-top:8px;">🎁 달성 보상(기여도만큼 나눔): ${rewardText || '없음'}</div>
             ${chips ? `<div style="display:flex; flex-wrap:wrap; gap:6px; margin-top:10px;">${chips}</div>` : ''}
             ${statusBox}
-            ${m.type === 'club_savings' && !done ? `<button onclick="depositSavings()" style="width:100%; margin-top:10px; background:white; color:#1565c0; border:none; padding:10px; border-radius:10px; font-weight:bold; font-size:13px; cursor:pointer;">🐷 클럽 금고에 넣기 (남은 목표 ${missionAmount(m, m.target_score - m.total_score)})</button>` : ''}
+            ${m.type === 'club_savings' && !done ? `<button onclick="depositSavings()" style="width:100%; margin-top:10px; background:white; color:#1565c0; border:none; padding:10px; border-radius:10px; font-weight:bold; font-size:13px; cursor:pointer;">🐷 클럽 금고에 넣기 (내가 더 넣을 수 있는 금액 ${missionAmount(m, Math.max(0, Math.min(m.target_score - m.total_score, Math.ceil(m.target_score / 200) * 100 - (m.my_contribution || 0))))})</button>` : ''}
         </div>
     `;
 }
@@ -389,7 +389,7 @@ function renderClubAttendance(room) {
     const count = (room.attendance_today || []).length, total = room.members.length;
     const done = room.i_attended_today;
     return `<button onclick="attendClub()" ${done ? 'disabled' : ''} style="width:100%; margin-bottom:20px; background:${done ? '#f2f4f6' : '#333d4b'}; color:${done ? '#8b95a1' : 'white'}; border:none; padding:12px; border-radius:12px; font-weight:bold; font-size:14px; cursor:${done ? 'default' : 'pointer'};">
-        ${done ? '✅ 오늘 클럽 출석 완료' : '📅 오늘 클럽 출석하기'} <span style="font-weight:normal; font-size:12px;">(오늘 ${count}/${total}명)</span></button>`;
+        ${done ? '✅ 오늘 클럽 출석 완료' : '📅 오늘 클럽 출석하기 (+20p)'} <span style="font-weight:normal; font-size:12px;">(오늘 ${count}/${total}명)</span></button>`;
 }
 
 async function postRoomAction(path, body) {
@@ -406,10 +406,16 @@ async function postRoomAction(path, body) {
     } catch(e) { alert("통신 오류"); } finally { hideLoading(); }
 }
 
+// N빵 금액 칸: 숫자만 남기고 1,000 단위 쉼표를 넣어요 (화살표 버튼 없는 일반 글자 칸)
+window.formatMoneyInput = function(el) {
+    const digits = el.value.replace(/[^0-9]/g, '').replace(/^0+/, '').slice(0, 8);
+    el.value = digits ? Number(digits).toLocaleString('ko-KR') : '';
+};
+
 window.attendClub = () => postRoomAction('/api/room/attend', { room_code: currentRoomCode });
 
 window.depositSavings = function() {
-    const input = prompt("클럽 금고에 넣을 포인트를 입력하세요. (100p 단위)\n목표를 채우면 월요일에 넣은 돈 + 이자 20%를 기여한 만큼 돌려받아요.\n실패해도 원금은 돌려받아요.");
+    const input = prompt("클럽 금고에 넣을 포인트를 입력하세요. (100p 단위)\n한 사람은 목표의 절반까지, 하루 1,000p까지 넣을 수 있어요.\n목표를 채우면 월요일에 넣은 돈 + 이자 20%를 기여한 만큼 돌려받아요.\n실패해도 원금은 돌려받아요.");
     if (!input) return;
     const amount = parseInt(input.replace(/[^0-9]/g, ''), 10);
     if (!amount || amount % 100 !== 0) { alert("100p 단위 숫자로 입력해 주세요."); return; }
@@ -2015,7 +2021,7 @@ window.openMinigameForm = function(type) {
             <input type="checkbox" class="mg-player" value="${escapeHtml(m.email)}" checked onchange="updateMinigameFields()"> ${escapeHtml(m.name)}
         </label>`).join('');
     const extra = type === 'split'
-        ? `<div style="margin-top:14px; font-size:13px; font-weight:bold; color:#333d4b;">총 금액 (원)</div><input id="mg-total" type="number" inputmode="numeric" placeholder="예: 54000" style="width:100%; box-sizing:border-box; padding:10px; border:1px solid #e5e8eb; border-radius:8px; margin-top:6px;">`
+        ? `<div style="margin-top:14px; font-size:13px; font-weight:bold; color:#333d4b;">총 금액 (원)</div><input id="mg-total" type="text" inputmode="numeric" autocomplete="off" placeholder="예: 54,320" oninput="formatMoneyInput(this)" style="width:100%; box-sizing:border-box; padding:10px; border:1px solid #e5e8eb; border-radius:8px; margin-top:6px;">`
         : type === 'draw'
         ? `<div style="margin-top:14px; font-size:13px; font-weight:bold; color:#333d4b;">당첨 제비에 쓸 말</div><input id="mg-prize" maxlength="20" value="밥값" style="width:100%; box-sizing:border-box; padding:10px; border:1px solid #e5e8eb; border-radius:8px; margin-top:6px;">
            <div style="margin-top:10px; font-size:13px; font-weight:bold; color:#333d4b;">당첨 장수</div><select id="mg-count" style="width:100%; padding:10px; border:1px solid #e5e8eb; border-radius:8px; margin-top:6px;"></select>`
@@ -2077,7 +2083,7 @@ window.createMinigame = async function() {
     if (type === 'draw') { body.prize = document.getElementById('mg-prize').value; body.prize_count = parseInt(document.getElementById('mg-count').value, 10); }
     if (type === 'split') {
         body.total = parseInt((document.getElementById('mg-total').value || '').replace(/[^0-9]/g, ''), 10) || 0;
-        if (body.total < 100 || body.total % 100 !== 0) { alert("총 금액은 100원 단위로 넣어주세요."); return; }
+        if (body.total < 1 || body.total > 10000000) { alert("총 금액은 1원 ~ 1,000만 원까지 넣을 수 있어요."); return; }
     }
     showLoading();
     try {
