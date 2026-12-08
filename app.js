@@ -2019,7 +2019,7 @@ window.openMinigameForm = function(type) {
         : type === 'draw'
         ? `<div style="margin-top:14px; font-size:13px; font-weight:bold; color:#333d4b;">당첨 제비에 쓸 말</div><input id="mg-prize" maxlength="20" value="밥값" style="width:100%; box-sizing:border-box; padding:10px; border:1px solid #e5e8eb; border-radius:8px; margin-top:6px;">
            <div style="margin-top:10px; font-size:13px; font-weight:bold; color:#333d4b;">당첨 장수</div><select id="mg-count" style="width:100%; padding:10px; border:1px solid #e5e8eb; border-radius:8px; margin-top:6px;"></select>`
-        : `<div style="margin-top:14px; font-size:13px; font-weight:bold; color:#333d4b;">결과 칸 <span style="font-weight:normal; color:#8b95a1; font-size:12px;">(비워두면 '통과')</span></div><div id="mg-results"></div>`;
+        : `<div style="margin-top:14px; font-size:13px; font-weight:bold; color:#333d4b;">결과 칸 <span style="font-weight:normal; color:#8b95a1; font-size:12px;">(참가자 수만큼 · 비운 칸은 '통과' · 모두 비우면 무작위 1칸 '당첨')</span></div><div id="mg-results"></div>`;
     mgModal().innerHTML = mgShell(`
         <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;"><h3 style="margin:0; color:#333d4b;">${info.icon} ${info.name}</h3><button onclick="openMinigameMenu()" style="background:none; border:none; color:#3182f6; font-weight:bold; cursor:pointer;">← 게임 선택</button></div>
         <div style="font-size:12px; color:#8b95a1; margin-bottom:14px;">${info.desc}</div>
@@ -2050,7 +2050,7 @@ window.updateMinigameFields = function() {
     if (box) {
         const old = [...box.querySelectorAll('input')].map(i => i.value);
         box.innerHTML = Array.from({ length: n }, (_, i) =>
-            `<input class="mg-result" maxlength="20" value="${escapeHtml(old[i] ?? (i === 0 ? '밥값' : ''))}" placeholder="${i + 1}번 칸: 통과" style="width:100%; box-sizing:border-box; padding:9px; border:1px solid #e5e8eb; border-radius:8px; margin-top:6px;">`).join('');
+            `<input class="mg-result" maxlength="20" value="${escapeHtml(old[i] ?? '')}" placeholder="${i + 1}번 칸 (비우면 통과)" style="width:100%; box-sizing:border-box; padding:9px; border:1px solid #e5e8eb; border-radius:8px; margin-top:6px;">`).join('');
     }
     const sel = document.getElementById('mg-count');
     if (sel) {

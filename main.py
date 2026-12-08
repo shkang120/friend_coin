@@ -1682,6 +1682,9 @@ def create_minigame(data: MinigameCreateData, authorization: str = Header(None))
     if data.type == "ladder":
         results = [str(r).strip()[:MINIGAME_TEXT_MAX] for r in data.results][:n]
         results += [""] * (n - len(results))
+        if not any(results):
+            # 결과 칸을 모두 비우면: 무작위 1칸만 '당첨', 나머지는 '통과'
+            results[random.randrange(n)] = "당첨"
         results = [r or "통과" for r in results]
         ladder = make_ladder(n)
         outcome = [results[ladder["ends"][i]] for i in range(n)]
