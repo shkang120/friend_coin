@@ -292,7 +292,7 @@ MISSIONS_POOL = [
     {"type": "club_attendance", "name": "클럽 출석", "description": "매일 클럽에 들러 출석 버튼을 누르세요! 7일 개근하면 보상이 1.5배!", "base_target_per_user": 6, "unit": "회", "reward_points": 800, "reward_tickets": 0},
     {"type": "use_eval_tickets", "name": "냉혹한 평가", "description": "이 클럽 친구들에게 호평·악평권을 써서 주가를 흔들어 보세요!", "base_target_per_user": 3, "unit": "회", "reward_points": 1000, "reward_tickets": 1},
     {"type": "use_megaphone", "name": "확성기 플렉스", "description": "이 클럽 라운지에서 클럽 확성기로 시선을 사로잡으세요! (쓴 돈보다 더 돌려받아요)", "base_target_per_user": 1, "unit": "회", "reward_points": 1200, "reward_tickets": 0},
-    {"type": "gamble_play", "name": "타짜의 품격", "description": "이 클럽 라운지 도박장에서 배팅하세요! 이기든 지든 한 판마다 올라가요.", "base_target_per_user": 20, "unit": "판", "reward_points": 1000, "reward_tickets": 0},
+    {"type": "gamble_play", "name": "타짜의 품격", "description": "이 클럽 미니게임의 홀짝 도박에서 배팅하세요! 이기든 지든 한 판마다 올라가요.", "base_target_per_user": 20, "unit": "판", "reward_points": 1000, "reward_tickets": 0},
     {"type": "club_savings", "name": "클럽 적금", "description": "클럽 금고에 포인트를 모으세요! 목표를 채우면 넣은 돈 + 이자 20%, 실패해도 원금은 돌려받아요.", "base_target_per_user": 2000, "unit": "p", "reward_points": 2400, "reward_tickets": 0},
     {"type": "all_attend_days", "name": "전원 출석의 날", "description": "클럽원 80% 이상이 클럽 출석한 날을 5일 만드세요! 보상은 각자 출석한 날 수만큼 나눠요.", "fixed_target": 5, "unit": "일", "reward_points": 1000, "reward_tickets": 0},
     {"type": "diverse_eval", "name": "골고루 평가", "description": "한 사람만 말고, 이 클럽의 여러 친구에게 골고루 평가권을 써보세요!", "base_target_per_user": 2, "unit": "명", "reward_points": 800, "reward_tickets": 0},
@@ -1682,6 +1682,9 @@ def create_minigame(data: MinigameCreateData, authorization: str = Header(None))
     if data.type == "ladder":
         results = [str(r).strip()[:MINIGAME_TEXT_MAX] for r in data.results][:n]
         results += [""] * (n - len(results))
+        if not any(results):
+            # 결과 칸을 모두 비우면: 무작위 1칸만 '당첨', 나머지는 '통과'
+            results[random.randrange(n)] = "당첨"
         results = [r or "통과" for r in results]
         ladder = make_ladder(n)
         outcome = [results[ladder["ends"][i]] for i in range(n)]

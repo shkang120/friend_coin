@@ -272,29 +272,22 @@ window.openAddEventModal = function(dateStr) {
     modal.style.display = 'flex'; 
 };
 
-// 🔥 [신규 추가] 주사위 도박 로직 연동
-window.rollDice = async function() {
-    const guess = prompt("주사위 결과가 홀일까요, 짝일까요? (홀/짝 중 1개 입력)\n* 참가비: 500p\n* 승리시: 1,000p 획득 (순이익 +500p)");
-    if(!guess) return;
-    if(guess !== "홀" && guess !== "짝") { alert("홀 또는 짝만 입력해주세요."); return; }
-    
+// 🎲 주사위 홀짝 도박 (미니게임 창에서 홀/짝 버튼으로 호출)
+window.rollDice = async function(guess) {
+    if (guess !== "홀" && guess !== "짝") return;
     showLoading();
     try {
         const res = await fetch(`${BACKEND_URL}/api/room/gamble`, {
-            method: 'POST', 
+            method: 'POST',
             headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${localStorage.getItem('fc_id_token')}` },
             body: JSON.stringify({ room_code: currentRoomCode, email: myEmail, guess: guess })
         });
         const data = await res.json();
-        
-        if(data.status === 'success') {
-            if(data.message.includes('승리')) { triggerConfetti(); } 
-            else { triggerShake(); }
-            showToast(data.message);
-            await forceSync();
-        } else {
-            alert(data.message);
-        }
+        if (data.status !== 'success') { alert(data.message); return; }
+        const win = data.message.includes('승리');
+        if (win) triggerConfetti(); else triggerShake();
+        await forceSync();
+        showDiceGame({ guess, win, message: data.message });
     } catch(e) { alert("통신 오류"); } finally { hideLoading(); }
 };
 
@@ -303,14 +296,14 @@ const MISSION_HINTS = {
     club_attendance: "아래 📅 출석 버튼을 하루 1번 누르면 1회씩 올라가요. (매일 아침 8시 초기화) 7일 개근하면 보상 1.5배!",
     use_eval_tickets: "이 클럽 친구에게 호평·악평권을 쓰면 1회씩 올라가요. (평가권은 모든 클럽 공용)",
     use_megaphone: "이 클럽 라운지에서 📢 클럽 확성기로 메시지를 보내면 1회씩 올라가요.",
-    gamble_play: "이 클럽 라운지 🎲 도박장에서 배팅하면 이기든 지든 1판씩 올라가요.",
+    gamble_play: "클럽 미니게임의 🎮 게임하기 → 🎲 홀짝 도박에서 배팅하면 이기든 지든 1판씩 올라가요.",
     club_savings: "아래 🐷 적금 버튼으로 포인트를 넣어요. 성공하면 넣은 돈 + 이자 20%, 실패해도 원금은 돌려받아요.",
     all_attend_days: "클럽원 80% 이상이 📅 클럽 출석한 날이 1일씩 쌓여요. 보상은 각자 출석한 날 수만큼 나눠요.",
     diverse_eval: "이 클럽에서 평가한 '서로 다른 친구' 수만큼 올라가요. 같은 친구를 여러 번 평가해도 1명이에요.",
     minigame_play: "클럽 미니게임에 참가하면 하루 1번 올라가요.",
     // (이전 버전 미션: 이번 주까지만 보일 수 있어요)
     participate_vote: "주주총회의 재판·투표에 참여하면 1회씩 올라가요.",
-    win_gamble: "라운지 🎲 주사위 도박장에서 이기면 1회씩 올라가요.",
+    win_gamble: "🎮 게임하기 → 🎲 홀짝 도박에서 이기면 1회씩 올라가요.",
     buy_shop_item: "포인트 상점에서 쓴 포인트만큼 올라가요.",
     daily_attendance: "출석체크와 광고 보상을 받을 때마다 1회씩 올라가요.",
     use_anon_ticket: "👻 익명 암살권을 써서 악평을 하면 1회씩 올라가요.",
@@ -528,8 +521,6 @@ function renderHome() {
                 }).join('') : '<div style="text-align:center; color:#8b95a1; margin-top:50px;">채팅이 없습니다. 첫 인사를 남겨보세요!</div>'}
                 </div>
                 <div style="display:flex; gap:8px;">
-                    <button onclick="rollDice()" style="background:#fff3e0; color:#e65100; border:1px solid #ffe0b2; padding:6px 10px; border-radius:8px; font-weight:bold; cursor:pointer; font-size:18px;" title="500p 주사위 배팅">🎲</button>
-                    <button onclick="openMinigameMenu()" style="background:#ede7f6; color:#5e35b1; border:1px solid #d1c4e9; padding:6px 10px; border-radius:8px; font-weight:bold; cursor:pointer; font-size:18px;" title="미니게임 (사다리·제비뽑기·N빵)">🎮</button>
                     
                     <!-- 클럽 확성기 버튼 -->
                     <button onclick="sendMegaphoneChat()" style="background:#f39c12; color:white; border:none; padding:6px 10px; border-radius:8px; font-weight:bold; cursor:pointer;" title="클럽 확성기 사용">📢 ${myProfile.clubMegaphones || 0}</button>
@@ -1956,6 +1947,7 @@ window.useColorTicket = async function() {
 // ===================== 🎮 클럽 미니게임 (사다리타기 · 제비뽑기 · N빵 룰렛) =====================
 // 결과(랜덤)는 서버가 정하고, 화면은 보여주기만 합니다.
 const MG_INFO = {
+    dice:   { icon: '🎲', name: '홀짝 도박', desc: '500p를 걸고 주사위 홀/짝을 맞혀요. 맞히면 +500p, 틀리면 -500p.' },
     ladder: { icon: '🪜', name: '사다리타기', desc: '참가자와 결과 칸을 적으면 사다리를 타고 결과가 나와요.' },
     draw:   { icon: '🎟️', name: '제비뽑기', desc: '당첨 제비를 섞어두면 각자 들어와서 한 장씩 뽑아요.' },
     split:  { icon: '🍽️', name: 'N빵 룰렛', desc: '총 금액을 넣으면 각자 낼 돈을 랜덤으로 정해줘요.' }
@@ -1997,9 +1989,9 @@ function renderMinigameList(room) {
     return `<div style="background:white; border-radius:16px; padding:15px; margin-bottom:20px; border:1px solid #eee;">
         <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
             <div style="font-size:14px; font-weight:bold; color:#333d4b;">🎮 클럽 미니게임</div>
-            <button onclick="openMinigameMenu()" style="background:#ede7f6; color:#5e35b1; border:none; padding:6px 10px; border-radius:8px; font-weight:bold; font-size:12px; cursor:pointer;">+ 새 게임</button>
+            <button onclick="openMinigameMenu()" style="background:#ede7f6; color:#5e35b1; border:none; padding:6px 10px; border-radius:8px; font-weight:bold; font-size:12px; cursor:pointer;">🎮 게임하기</button>
         </div>
-        ${rows || '<div style="font-size:12px; color:#8b95a1; padding:10px 0;">밥값 내기, 벌칙 정하기! 사다리·제비뽑기·N빵 룰렛으로 정해보세요.</div>'}
+        ${rows || '<div style="font-size:12px; color:#8b95a1; padding:10px 0;">홀짝 도박부터 밥값 내기·벌칙 정하기까지! 🎮 게임하기를 눌러보세요.</div>'}
     </div>`;
 }
 
@@ -2014,6 +2006,7 @@ window.openMinigameMenu = function() {
 };
 
 window.openMinigameForm = function(type) {
+    if (type === 'dice') { showDiceGame(null); return; }
     const room = currentRoom(); if (!room) return;
     mgView = { mode: 'form', type };
     const info = MG_INFO[type];
@@ -2026,7 +2019,7 @@ window.openMinigameForm = function(type) {
         : type === 'draw'
         ? `<div style="margin-top:14px; font-size:13px; font-weight:bold; color:#333d4b;">당첨 제비에 쓸 말</div><input id="mg-prize" maxlength="20" value="밥값" style="width:100%; box-sizing:border-box; padding:10px; border:1px solid #e5e8eb; border-radius:8px; margin-top:6px;">
            <div style="margin-top:10px; font-size:13px; font-weight:bold; color:#333d4b;">당첨 장수</div><select id="mg-count" style="width:100%; padding:10px; border:1px solid #e5e8eb; border-radius:8px; margin-top:6px;"></select>`
-        : `<div style="margin-top:14px; font-size:13px; font-weight:bold; color:#333d4b;">결과 칸 <span style="font-weight:normal; color:#8b95a1; font-size:12px;">(비워두면 '통과')</span></div><div id="mg-results"></div>`;
+        : `<div style="margin-top:14px; font-size:13px; font-weight:bold; color:#333d4b;">결과 칸 <span style="font-weight:normal; color:#8b95a1; font-size:12px;">(참가자 수만큼 · 비운 칸은 '통과' · 모두 비우면 무작위 1칸 '당첨')</span></div><div id="mg-results"></div>`;
     mgModal().innerHTML = mgShell(`
         <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;"><h3 style="margin:0; color:#333d4b;">${info.icon} ${info.name}</h3><button onclick="openMinigameMenu()" style="background:none; border:none; color:#3182f6; font-weight:bold; cursor:pointer;">← 게임 선택</button></div>
         <div style="font-size:12px; color:#8b95a1; margin-bottom:14px;">${info.desc}</div>
@@ -2038,13 +2031,26 @@ window.openMinigameForm = function(type) {
     updateMinigameFields();
 };
 
+// 🎲 홀짝 도박 창: 홀/짝을 누르면 바로 배팅, 결과를 보여주고 한 판 더 할 수 있어요
+function showDiceGame(last) {
+    mgView = { mode: 'dice' };
+    const btn = (g, bg) => `<button onclick="rollDice('${g}')" style="flex:1; background:${bg}; color:white; border:none; padding:18px 0; border-radius:14px; font-weight:bold; font-size:20px; cursor:pointer;">${g}</button>`;
+    const result = last ? `<div style="background:${last.win ? '#e8f5e9' : '#ffebee'}; color:${last.win ? '#2e7d32' : '#c62828'}; border-radius:12px; padding:12px; font-size:14px; font-weight:bold; text-align:center; margin-bottom:14px;">${escapeHtml(last.message)}</div>` : '';
+    mgModal().innerHTML = mgShell(`
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;"><h3 style="margin:0; color:#333d4b;">🎲 홀짝 도박</h3><button onclick="openMinigameMenu()" style="background:none; border:none; color:#3182f6; font-weight:bold; cursor:pointer;">← 게임 선택</button></div>
+        <div style="font-size:12px; color:#8b95a1; margin-bottom:14px;">${MG_INFO.dice.desc}<br>결과는 라운지에 공개돼요.</div>
+        ${result}
+        <div style="font-size:13px; color:#4e5968; text-align:center; margin-bottom:12px;">내 포인트 <b>${Math.floor(myProfile.price || 0).toLocaleString()}p</b> · ${last ? '한 판 더?' : '어디에 걸까요?'}</div>
+        <div style="display:flex; gap:10px;">${btn('홀', '#ff6b6b')}${btn('짝', '#3182f6')}</div>`);
+}
+
 window.updateMinigameFields = function() {
     const n = document.querySelectorAll('.mg-player:checked').length;
     const box = document.getElementById('mg-results');
     if (box) {
         const old = [...box.querySelectorAll('input')].map(i => i.value);
         box.innerHTML = Array.from({ length: n }, (_, i) =>
-            `<input class="mg-result" maxlength="20" value="${escapeHtml(old[i] ?? (i === 0 ? '밥값' : ''))}" placeholder="${i + 1}번 칸: 통과" style="width:100%; box-sizing:border-box; padding:9px; border:1px solid #e5e8eb; border-radius:8px; margin-top:6px;">`).join('');
+            `<input class="mg-result" maxlength="20" value="${escapeHtml(old[i] ?? '')}" placeholder="${i + 1}번 칸 (비우면 통과)" style="width:100%; box-sizing:border-box; padding:9px; border:1px solid #e5e8eb; border-radius:8px; margin-top:6px;">`).join('');
     }
     const sel = document.getElementById('mg-count');
     if (sel) {
