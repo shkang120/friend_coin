@@ -293,7 +293,7 @@ MISSIONS_POOL = [
     {"type": "use_eval_tickets", "name": "냉혹한 평가", "description": "이 클럽 친구들에게 호평·악평권을 써서 주가를 흔들어 보세요!", "base_target_per_user": 3, "unit": "회", "reward_points": 1000, "reward_tickets": 1},
     {"type": "use_megaphone", "name": "확성기 플렉스", "description": "이 클럽 라운지에서 클럽 확성기로 시선을 사로잡으세요! (쓴 돈보다 더 돌려받아요)", "base_target_per_user": 1, "unit": "회", "reward_points": 1200, "reward_tickets": 0},
     {"type": "gamble_play", "name": "타짜의 품격", "description": "이 클럽 미니게임의 홀짝 도박에서 배팅하세요! 이기든 지든 한 판마다 올라가요.", "base_target_per_user": 20, "unit": "판", "reward_points": 1000, "reward_tickets": 0},
-    {"type": "club_savings", "name": "클럽 적금", "description": "클럽 금고에 포인트를 모으세요! 목표를 채우면 넣은 돈 + 이자 20%, 실패해도 원금은 돌려받아요.", "base_target_per_user": 2000, "unit": "p", "reward_points": 2400, "reward_tickets": 0},
+    {"type": "club_savings", "name": "클럽 적금", "description": "클럽 금고에 포인트를 모으세요! 한 사람은 목표의 절반까지, 하루 1,000p까지 넣을 수 있어요. 목표를 채우면 넣은 돈 + 이자 20%, 실패해도 원금은 돌려받아요.", "base_target_per_user": 2000, "unit": "p", "reward_points": 2400, "reward_tickets": 0},
     {"type": "all_attend_days", "name": "전원 출석의 날", "description": "클럽원 80% 이상이 클럽 출석한 날을 5일 만드세요! 보상은 각자 출석한 날 수만큼 나눠요.", "fixed_target": 5, "unit": "일", "reward_points": 1000, "reward_tickets": 0},
     {"type": "diverse_eval", "name": "골고루 평가", "description": "한 사람만 말고, 이 클럽의 여러 친구에게 골고루 평가권을 써보세요!", "base_target_per_user": 2, "unit": "명", "reward_points": 800, "reward_tickets": 0},
     {"type": "minigame_play", "name": "운명 공동체", "description": "클럽 미니게임에 참가하세요! (하루 1번만 인정)", "base_target_per_user": 3, "unit": "회", "reward_points": 800, "reward_tickets": 0},
@@ -301,6 +301,9 @@ MISSIONS_POOL = [
 
 PERFECT_ATTENDANCE_BONUS = 1.5   # 클럽 출석 미션: 7일 개근한 사람의 보상 배수
 SAVINGS_MISSION = "club_savings"
+SAVINGS_DAILY_LIMIT = 1000       # 클럽 적금: 한 사람이 한 클럽에 하루 최대 넣을 수 있는 금액
+CLUB_ATTEND_REWARD = 20          # 클럽 출석 보상 (클럽당)
+CLUB_ATTEND_REWARD_MAX = 3       # 하루에 클럽 출석 보상을 받을 수 있는 클럽 수
 
 
 def mission_target(m: dict, member_count: int) -> int:
@@ -1596,13 +1599,13 @@ def make_ladder(n: int) -> dict:
 
 
 def split_amount(total: int, n: int) -> list:
-    """총액을 n명에게 100원 단위로 랜덤하게 나눕니다. (합계는 항상 총액과 같음)"""
-    units = total // 100
+    """총액을 n명에게 1원 단위로 랜덤하게 나눕니다. (합계는 항상 총액과 같음)"""
+    units = total
     weights = [random.random() for _ in range(n)]
     s = sum(weights) or 1
     shares = [int(units * w / s) for w in weights]
-    for i in random.sample(range(n), n)[: units - sum(shares)]: shares[i] += 1  # 남은 100원 조각을 랜덤하게 배분
-    return [x * 100 for x in shares]
+    for i in random.sample(range(n), n)[: units - sum(shares)]: shares[i] += 1  # 남은 1원 조각을 랜덤하게 배분
+    return shares
 
 
 def minigame_for_client(g: dict) -> dict:
@@ -1701,8 +1704,8 @@ def create_minigame(data: MinigameCreateData, authorization: str = Header(None))
                      "ends_at": (datetime.utcnow() + timedelta(hours=MINIGAME_DRAW_HOURS)).isoformat() + "Z"})
         msg = f"🎟️ [제비뽑기] {game['creator_name']}님이 '{prize}' {k}장이 든 제비뽑기를 열었어요! 참가자: {', '.join(order_names)} (24시간 안에 뽑아주세요)"
     else:
-        if data.total < 100 or data.total > 10_000_000 or data.total % 100 != 0:
-            return {"status": "error", "message": "총 금액은 100원 단위로 100원 ~ 1,000만 원까지 넣을 수 있어요."}
+        if data.total < 1 or data.total > 10_000_000:
+            return {"status": "error", "message": "총 금액은 1원 ~ 1,000만 원까지 넣을 수 있어요."}
         shares = split_amount(data.total, n)
         game.update({"status": "done", "total": data.total, "shares": shares})
         summary = ", ".join(f"{order_names[i]} {shares[i]:,}원" for i in range(n))
@@ -1758,7 +1761,7 @@ class SavingsData(BaseModel):
 
 @app.post("/api/room/attend")
 def club_attend(data: RoomCodeData, authorization: str = Header(None)):
-    """클럽 출석: 클럽마다 하루 1번 (아침 8시에 초기화). 포인트는 주지 않고 미션에만 집계합니다."""
+    """클럽 출석: 클럽마다 하루 1번 (아침 8시에 초기화). 미션에 집계하고, 하루 3곳까지 20p씩 줍니다."""
     email = verify_google_token(authorization)
     if not email: return {"status": "error", "message": "인증 실패"}
     day = club_day_key(datetime.utcnow() + timedelta(hours=9))
@@ -1776,7 +1779,31 @@ def club_attend(data: RoomCodeData, authorization: str = Header(None)):
     members = len(room.get("members", []))
     update_mission_progress(email, "club_attendance", 1, data.room_code)
     record_all_attend_day(data.room_code, email, day, attended, members)
-    return {"status": "success", "message": f"📅 클럽 출석 완료! (오늘 {attended}/{members}명 출석)"}
+    reward = give_club_attend_reward(email, day) if members >= 2 else 0
+    reward_msg = f" +{reward}p" if reward else (" (오늘 출석 보상은 3곳까지 받았어요)" if members >= 2 else "")
+    return {"status": "success", "message": f"📅 클럽 출석 완료!{reward_msg} (오늘 {attended}/{members}명 출석)"}
+
+
+def give_club_attend_reward(email: str, day: str) -> int:
+    """클럽 출석 보상: 하루(아침 8시 기준) 3곳까지 20p씩. 지급한 포인트를 돌려줍니다."""
+    not_delisted = {"profile.status": {"$ne": "delisted"}}
+    inc = {"profile.price": CLUB_ATTEND_REWARD}
+    # 오늘 이미 받은 적이 있으면 횟수만 늘리고, 처음이면 날짜를 새로 적습니다. (조건부 업데이트라 동시에 눌러도 3번을 넘지 않음)
+    user = db["users"].find_one_and_update(
+        {"_id": email, **not_delisted, "profile.clubAttendDay": day, "profile.clubAttendCount": {"$lt": CLUB_ATTEND_REWARD_MAX}},
+        {"$inc": {**inc, "profile.clubAttendCount": 1}}, return_document=ReturnDocument.AFTER)
+    if not user:
+        user = db["users"].find_one_and_update(
+            {"_id": email, **not_delisted, "profile.clubAttendDay": {"$ne": day}},
+            {"$inc": inc, "$set": {"profile.clubAttendDay": day, "profile.clubAttendCount": 1}}, return_document=ReturnDocument.AFTER)
+    if not user: return 0
+    # 주가 그래프에도 남깁니다 (기본 출석과 같은 방식)
+    profile = user["profile"]
+    time_str = (datetime.utcnow() + timedelta(hours=9)).strftime("%m.%d %H:%M")
+    update = {"$push": {"profile.priceHistory": profile["price"], "profile.timeHistory": time_str}}
+    if profile["price"] > profile.get("maxPrice", 20000): update["$set"] = {"profile.maxPrice": profile["price"]}
+    if "priceHistory" in profile: db["users"].update_one({"_id": email}, update)
+    return CLUB_ATTEND_REWARD
 
 @app.post("/api/room/savings")
 def club_savings(data: SavingsData, authorization: str = Header(None)):
@@ -1788,18 +1815,40 @@ def club_savings(data: SavingsData, authorization: str = Header(None)):
     if not room: return {"status": "error", "message": "클럽 멤버가 아닙니다."}
     mission = room.get("current_mission") or {}
     if mission.get("type") != SAVINGS_MISSION: return {"status": "error", "message": "이번 주는 적금 미션이 아니에요."}
-    remaining = mission.get("target_score", 0) - mission.get("total_score", 0)
+    target = mission.get("target_score", 0)
+    remaining = target - mission.get("total_score", 0)
     if remaining <= 0: return {"status": "error", "message": "이미 적금 목표를 채웠어요!"}
-    amount = min(data.amount, remaining)
+    # 한 사람이 혼자 다 채우지 못하게: 1인 최대 = 목표의 절반 (100p 단위로 올림)
+    my_cap = -(-target // 2 // 100) * 100 if target >= 200 else target
+    my_left = my_cap - mission.get("contributions", {}).get(email, 0)
+    if my_left <= 0: return {"status": "error", "message": f"한 사람은 목표의 절반({my_cap:,}p)까지만 넣을 수 있어요. 나머지는 친구들에게 맡겨요!"}
+    day = club_day_key(datetime.utcnow() + timedelta(hours=9))
+    # 오늘 이 클럽에 넣은 금액은 profile.savingsDaily.<클럽코드> 에 {day, amount}로 기록합니다
+    key = f"profile.savingsDaily.{data.room_code}"
+    user = db["users"].find_one({"_id": email}, {key: 1}) or {}
+    today = ((user.get("profile", {}).get("savingsDaily") or {}).get(data.room_code) or {})
+    used_today = today.get("amount", 0) if today.get("day") == day else 0
+    if used_today >= SAVINGS_DAILY_LIMIT: return {"status": "error", "message": "오늘은 이 클럽에 1,000p를 다 넣었어요. 내일 아침 8시에 또 넣을 수 있어요!"}
+    amount = min(data.amount, remaining, my_left, SAVINGS_DAILY_LIMIT - used_today)
 
-    # 1) 잔고가 충분할 때만 먼저 뺍니다  2) 미션에 넣고  3) 동시에 넣어서 덜 들어간 만큼은 돌려줍니다
-    if not db["users"].find_one_and_update({"_id": email, "profile.price": {"$gte": amount}}, {"$inc": {"profile.price": -amount}}):
-        return {"status": "error", "message": "포인트가 부족합니다."}
+    # 1) 잔고가 충분하고 오늘 한도가 남았을 때만 먼저 뺍니다 (동시에 눌러도 한도를 넘지 않게 조건부로)  2) 미션에 넣고  3) 덜 들어간 만큼은 돌려줍니다
+    paid = db["users"].find_one_and_update(
+        {"_id": email, "profile.price": {"$gte": amount}, f"{key}.day": day, f"{key}.amount": {"$lte": SAVINGS_DAILY_LIMIT - amount}},
+        {"$inc": {"profile.price": -amount, f"{key}.amount": amount}})
+    if not paid:
+        paid = db["users"].find_one_and_update(
+            {"_id": email, "profile.price": {"$gte": amount}, f"{key}.day": {"$ne": day}},
+            {"$inc": {"profile.price": -amount}, "$set": {key: {"day": day, "amount": amount}}})
+    if not paid:
+        user = db["users"].find_one({"_id": email}, {"profile.price": 1}) or {}
+        if user.get("profile", {}).get("price", 0) < amount: return {"status": "error", "message": "포인트가 부족합니다."}
+        return {"status": "error", "message": "동시에 여러 번 넣어서 오늘 한도를 넘었어요. 잠시 후 다시 시도해 주세요."}
     counted = update_mission_progress(email, SAVINGS_MISSION, amount, data.room_code)
     if counted < amount:
-        db["users"].update_one({"_id": email}, {"$inc": {"profile.price": amount - counted}})
+        db["users"].update_one({"_id": email}, {"$inc": {"profile.price": amount - counted, f"{key}.amount": -(amount - counted)}})
     if counted <= 0: return {"status": "error", "message": "이미 적금 목표를 채웠어요!"}
-    return {"status": "success", "message": f"🐷 클럽 금고에 {counted:,}p를 넣었어요! 목표를 채우면 월요일에 이자 20%를 붙여 돌려받아요."}
+    note = f" (요청한 {data.amount:,}p 중 한도만큼만 넣었어요)" if counted < data.amount else ""
+    return {"status": "success", "message": f"🐷 클럽 금고에 {counted:,}p를 넣었어요!{note} 목표를 채우면 월요일에 이자 20%를 붙여 돌려받아요."}
 
 @app.post("/api/upload")
 async def upload_image(image: UploadFile = File(...), authorization: str = Header(None)):
