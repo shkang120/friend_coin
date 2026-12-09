@@ -50,47 +50,64 @@ let autoSyncInterval = null;
 let isSyncing = false; 
 let globalMegaphone = "";
 
-// --- 칭호 시스템 통합 데이터 (총 20종 완성) ---
+// --- 🏅 칭호 (#28 개편, 기본 3 + 25종) ---
+// 조건·진행도는 서버(TITLE_DEFS)가 정하고, 여기는 아이콘·색만 정합니다.
+// 난이도(tier): basic 기본 / easy 쉬움(기본색) / mid 보통(그림자) / hard 어려움(빛남)
 const TITLE_DATA = {
-    // 1. 기본 칭호 (3종)
-    '초보 투자자': { icon: '🌱', color: '#f39c12', effect: 'normal' },
-    '눈팅족': { icon: '👀', color: '#95a5a6', effect: 'normal' },
-    '주린이': { icon: '🍼', color: '#3498db', effect: 'normal' },
-    
-    // 2. 기존 업적 칭호 (5종)
-    '날개 잃은 천사': { icon: '💔', color: '#3498db', effect: 'italic' },
-    '어둠의 암살자': { icon: '🗡️', color: '#8e44ad', effect: 'shadow' },
-    '스파이': { icon: '🕵️', color: '#2c3e50', effect: 'bold' },
-    '워렌 버핏': { icon: '📈', color: '#2ecc71', effect: 'bold' },
-    '지하암반수': { icon: '💧', color: '#34495e', effect: 'normal' },
-
-    // 3. 신규 추가 칭호 (12종)
-    '평화주의자': { icon: '🕊️', color: '#27ae60', effect: 'shine' },
-    '냉혹한 심판관': { icon: '⚖️', color: '#c0392b', effect: 'shadow' },
-    '프로 평가러': { icon: '✍️', color: '#8e44ad', effect: 'bold' },
-    '회색분자': { icon: '🌗', color: '#7f8c8d', effect: 'normal' },
-    '만수르': { icon: '👑', color: '#f1c40f', effect: 'glow' },
-    '휴지조각': { icon: '🗑️', color: '#bdc3c7', effect: 'italic' },
-    '절대 방어': { icon: '🛡️', color: '#2980b9', effect: 'shine' },
-    '그림자 군주': { icon: '👤', color: '#2c3e50', effect: 'shadow' },
-    '트렌드 세터': { icon: '✨', color: '#e056fd', effect: 'glow' },
-    '법정 단골': { icon: '👨‍⚖️', color: '#d35400', effect: 'bold' },
-    '도마 위의 생선': { icon: '🐟', color: '#16a085', effect: 'italic' },
-    '롤러코스터': { icon: '🎢', color: '#eb4d4b', effect: 'bold' }
+    // 기본
+    '초보 투자자': { icon: '🌱', color: '#f39c12', tier: 'basic' },
+    '눈팅족': { icon: '👀', color: '#95a5a6', tier: 'basic' },
+    '주린이': { icon: '🍼', color: '#3498db', tier: 'basic' },
+    // 평가
+    '칭찬 요정': { icon: '💌', color: '#e84393', tier: 'easy' },
+    '평화주의자': { icon: '🕊️', color: '#27ae60', tier: 'hard' },
+    '팩트 폭격기': { icon: '🗡️', color: '#8e44ad', tier: 'easy' },
+    '냉혹한 심판관': { icon: '⚖️', color: '#c0392b', tier: 'hard' },
+    '프로 평가러': { icon: '✍️', color: '#8e44ad', tier: 'hard' },
+    '회색분자': { icon: '🌗', color: '#7f8c8d', tier: 'mid' },
+    '스파이': { icon: '🕵️', color: '#2c3e50', tier: 'mid' },
+    // 주가
+    '워렌 버핏': { icon: '📈', color: '#2ecc71', tier: 'mid' },
+    '만수르': { icon: '👑', color: '#f1c40f', tier: 'hard' },
+    '지하암반수': { icon: '💧', color: '#34495e', tier: 'mid' },
+    '휴지조각': { icon: '🗑️', color: '#95a5a6', tier: 'hard' },
+    '롤러코스터': { icon: '🎢', color: '#eb4d4b', tier: 'hard' },
+    // 방어
+    '절대 방어': { icon: '🛡️', color: '#2980b9', tier: 'mid' },
+    '법정 단골': { icon: '👨‍⚖️', color: '#d35400', tier: 'mid' },
+    '도마 위의 생선': { icon: '🐟', color: '#16a085', tier: 'mid' },
+    '트렌드 세터': { icon: '✨', color: '#e056fd', tier: 'mid' },
+    // 클럽
+    '성실 개미': { icon: '🐜', color: '#a0522d', tier: 'easy' },
+    '마당발': { icon: '🤝', color: '#00a8ff', tier: 'easy' },
+    '클럽 에이스': { icon: '🔥', color: '#e1561a', tier: 'mid' },
+    '우승 클럽': { icon: '🏆', color: '#f0b400', tier: 'hard' },
+    '저축왕': { icon: '🐷', color: '#ff6b81', tier: 'mid' },
+    // 놀이
+    '타짜': { icon: '🎲', color: '#2d3436', tier: 'mid' },
+    '확성기 중독': { icon: '📢', color: '#e67e22', tier: 'mid' },
+    '벌칙 수집가': { icon: '🪜', color: '#6c5ce7', tier: 'mid' },
+    '통 큰 친구': { icon: '💸', color: '#00b894', tier: 'mid' }
 };
+const TITLE_TIER = {
+    basic: { label: '기본', cls: '', bold: false },
+    easy: { label: '쉬움', cls: '', bold: false },
+    mid: { label: '보통', cls: 'title-shadow', bold: true },
+    hard: { label: '어려움', cls: 'title-glow', bold: true }
+};
+let titleCatalog = [];
 
 // 칭호 이름을 받아서 아이콘과 스타일이 적용된 HTML을 반환하는 함수
 function getTitleHtml(titleName) {
     const data = TITLE_DATA[titleName];
     if (!data) return ''; // 등록되지 않은 칭호면 빈칸 반환
 
-    // 효과(effect)에 따라 CSS 클래스 이름 결정
-    let effectClass = '';
-    if (data.effect === 'glow') effectClass = 'title-glow';
-    else if (data.effect === 'shadow') effectClass = 'title-shadow';
+    // 난이도에 따라 효과가 달라요: 보통=그림자, 어려움=빛남
+    const tier = TITLE_TIER[data.tier] || TITLE_TIER.basic;
+    const effectClass = tier.cls;
 
     // 🔥 폰트 크기를 11px로 작게 고정하고, 이모티콘은 살짝 크게(12px) 조절하여 귀엽게 배치합니다.
-    return `<span class="badge-title ${effectClass}" style="color: ${data.color}; font-weight: ${data.effect === 'bold' ? 'bold' : 'normal'}; margin-right: 4px; font-size: 14px; align-items: center;">
+    return `<span class="badge-title ${effectClass}" style="color: ${data.color}; font-weight: ${tier.bold ? 'bold' : 'normal'}; margin-right: 4px; font-size: 14px; align-items: center;">
         <span style="font-size: 14px; margin-right: 2px;">${data.icon}</span> [${escapeHtml(titleName)}]
     </span>`;
 }
@@ -1548,7 +1565,7 @@ async function handleCredentialResponse(response) {
         if (loginIntent === 'login' && serverData.isNewUser) { alert("가입 정보가 없습니다. 새로 시작하기를 이용해 주세요."); localStorage.clear(); location.reload(); return; }
         myEmail = tempEmail;
         if (serverData.isNewUser) { showNicknameSetupScreen(responsePayload.picture); } 
-        else { myProfile = serverData.profile; myUsername = myProfile.name; localStorage.setItem('fc_username', myUsername); myNotifications = serverData.noti || []; myRooms = serverData.my_rooms || []; globalRanking = serverData.global_ranking || []; clubRanking = serverData.club_ranking || []; myClubRanks = serverData.my_club_ranks || []; globalMegaphone = serverData.megaphone_msg || ""; if(overlay) overlay.remove(); finishSetup(); }
+        else { myProfile = serverData.profile; myUsername = myProfile.name; localStorage.setItem('fc_username', myUsername); myNotifications = serverData.noti || []; myRooms = serverData.my_rooms || []; globalRanking = serverData.global_ranking || []; clubRanking = serverData.club_ranking || []; myClubRanks = serverData.my_club_ranks || []; titleCatalog = serverData.title_catalog || []; globalMegaphone = serverData.megaphone_msg || ""; if(overlay) overlay.remove(); finishSetup(); }
     } catch(err) { alert("연결 실패"); localStorage.clear(); location.reload(); }
 }
 function handleLogout() { localStorage.clear(); location.reload(); }
@@ -1563,7 +1580,7 @@ async function initializeApp() {
         const serverResponse = await fetch(`${BACKEND_URL}/api/data?t=${new Date().getTime()}`, { headers: { "Authorization": `Bearer ${token}`, "Cache-Control": "no-cache" } }); 
         const serverData = await serverResponse.json(); 
         if (serverData.status === 'unauthenticated' || serverData.isNewUser) { showLoginScreen(); return; } 
-        myProfile = serverData.profile; myEmail = localStorage.getItem('fc_email'); myUsername = myProfile.name; myNotifications = serverData.noti || []; myRooms = serverData.my_rooms || []; globalRanking = serverData.global_ranking || []; clubRanking = serverData.club_ranking || []; myClubRanks = serverData.my_club_ranks || []; globalMegaphone = serverData.megaphone_msg || "";
+        myProfile = serverData.profile; myEmail = localStorage.getItem('fc_email'); myUsername = myProfile.name; myNotifications = serverData.noti || []; myRooms = serverData.my_rooms || []; globalRanking = serverData.global_ranking || []; clubRanking = serverData.club_ranking || []; myClubRanks = serverData.my_club_ranks || []; titleCatalog = serverData.title_catalog || []; globalMegaphone = serverData.megaphone_msg || "";
         const overlay = document.getElementById('login-overlay'); if(overlay) overlay.remove(); finishSetup();
         // 🔥 전광판 스크롤 속도 최적화 CSS 강제 주입
         const tickerSpeedStyle = document.createElement('style');
@@ -1581,7 +1598,7 @@ async function forceSync() {
         const res = await fetch(`${BACKEND_URL}/api/data?t=${new Date().getTime()}`, { headers: { "Authorization": `Bearer ${localStorage.getItem('fc_id_token')}`, "Cache-Control": "no-cache" } });
         const data = await res.json();
         if(data.status === 'unauthenticated' || data.isNewUser) { isSyncing = false; return; }
-        myProfile = data.profile; myNotifications = data.noti || []; myRooms = data.my_rooms || []; globalRanking = data.global_ranking || []; clubRanking = data.club_ranking || []; myClubRanks = data.my_club_ranks || []; globalMegaphone = data.megaphone_msg || "";
+        myProfile = data.profile; myNotifications = data.noti || []; myRooms = data.my_rooms || []; globalRanking = data.global_ranking || []; clubRanking = data.club_ranking || []; myClubRanks = data.my_club_ranks || []; titleCatalog = data.title_catalog || []; globalMegaphone = data.megaphone_msg || "";
         const activeView = document.querySelector('.view-active');
         if(activeView) {
             const chatInput = document.getElementById('chat-input'); const isChatFocused = chatInput && document.activeElement === chatInput; const currentChatText = chatInput ? chatInput.value : '';
@@ -1861,8 +1878,8 @@ window.renderTitleSelect = function() {
     const titleSelect = document.getElementById('title-select');
     if (!titleSelect || !myProfile) return;
 
-    // 백엔드에서 받은 칭호 배열 (없으면 테스트용 기본 칭호 표시)
-    const ownedTitles = myProfile.titles || ["초보 투자자", "눈팅족", "주린이"];
+    // 서버가 정리한 내 칭호 (도감에서 없어진 칭호는 빼고 보여줘요)
+    const ownedTitles = (myProfile.titles || ["초보 투자자", "눈팅족", "주린이"]).filter(t => TITLE_DATA[t]);
     const currentTitle = myProfile.equippedTitle || "";
 
     // 드롭다운 초기화
@@ -1880,7 +1897,42 @@ window.renderTitleSelect = function() {
         if (title === currentTitle) option.selected = true; // 현재 장착 중인 칭호 자동 선택
         titleSelect.appendChild(option);
     });
+    renderTitleBook();
 };
+
+// 🔥 3. 칭호 도감: 모든 칭호와 조건, 아직 못 딴 칭호는 🔒 + 진행도
+function renderTitleBook() {
+    const box = document.getElementById('title-book');
+    if (!box) return;
+    if (!titleCatalog.length) { box.innerHTML = '<div style="font-size:12px; color:#8b95a1;">칭호 정보를 불러오는 중이에요.</div>'; return; }
+    const ownedCount = titleCatalog.filter(t => t.owned).length;
+    const cats = [...new Set(titleCatalog.map(t => t.cat))];
+    const fmt = n => Number(n).toLocaleString();
+    let html = `<div style="font-size:12px; color:#4e5968; margin-bottom:8px;">모은 칭호 <b>${ownedCount}</b> / ${titleCatalog.length}</div>`;
+    cats.forEach(cat => {
+        html += `<div style="font-size:12px; font-weight:bold; color:#333d4b; margin:12px 0 6px;">${escapeHtml(cat)}</div>`;
+        titleCatalog.filter(t => t.cat === cat).forEach(t => {
+            const d = TITLE_DATA[t.name] || { icon: '🏅', color: '#333d4b', tier: t.tier };
+            const tier = TITLE_TIER[t.tier] || TITLE_TIER.basic;
+            let progress = '';
+            if (!t.owned && t.goal > 1) {
+                if (t.lower) progress = `<div style="font-size:11px; color:#8b95a1; margin-top:4px;">지금 ${fmt(t.cur)}p</div>`;
+                else {
+                    const pct = Math.min(100, Math.floor(t.cur / t.goal * 100));
+                    progress = `<div style="display:flex; align-items:center; gap:6px; margin-top:5px;"><div style="flex:1; background:#e5e8eb; height:6px; border-radius:3px; overflow:hidden;"><div style="background:${d.color}; width:${pct}%; height:100%;"></div></div><span style="font-size:11px; color:#8b95a1;">${fmt(Math.min(t.cur, t.goal))}/${fmt(t.goal)}</span></div>`;
+                }
+            }
+            html += `<div style="background:${t.owned ? '#ffffff' : '#f2f4f6'}; border:1px solid #e5e8eb; border-radius:10px; padding:8px 10px; margin-bottom:6px; ${t.owned ? '' : 'opacity:0.75;'}">
+                <div style="display:flex; justify-content:space-between; align-items:center;">
+                    <span class="${t.owned ? tier.cls : ''}" style="color:${t.owned ? d.color : '#8b95a1'}; font-weight:${tier.bold ? 'bold' : 'normal'}; font-size:13px;">${t.owned ? d.icon : '🔒'} ${escapeHtml(t.name)}</span>
+                    <span style="font-size:10px; color:#8b95a1;">${tier.label}</span>
+                </div>
+                <div style="font-size:11px; color:#6b7684; margin-top:2px;">${escapeHtml(t.desc)}</div>${progress}
+            </div>`;
+        });
+    });
+    box.innerHTML = html;
+}
 
 window.sendMegaphoneChat = async function() { 
     if (!myProfile.clubMegaphones || myProfile.clubMegaphones <= 0) { 
