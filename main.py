@@ -314,6 +314,82 @@ def mission_target(m: dict, member_count: int) -> int:
     return max(1, int(per_user * member_count))
 
 
+# 🏅 칭호 (#28 개편): 이름, 분류, 난이도(basic/easy/mid/hard), 조건 설명, 진행도 계산
+#   cur(ctx)는 지금 값, goal은 목표. lower=True면 '이하'가 조건입니다.
+#   stats.* 기록은 이번 개편 배포 이후부터 셉니다.
+BASIC_TITLES = ["초보 투자자", "눈팅족", "주린이"]
+_st = lambda k: (lambda c: c["stats"].get(k, 0))
+TITLE_DEFS = [
+    *({"name": n, "cat": "기본", "tier": "basic", "desc": "처음부터 가진 칭호", "cur": (lambda c: 1), "goal": 1} for n in BASIC_TITLES),
+    {"name": "칭찬 요정",     "cat": "평가", "tier": "easy", "desc": "호평 20회",                 "cur": _st("goodGiven"), "goal": 20},
+    {"name": "평화주의자",    "cat": "평가", "tier": "hard", "desc": "호평 60회",                 "cur": _st("goodGiven"), "goal": 60},
+    {"name": "팩트 폭격기",   "cat": "평가", "tier": "easy", "desc": "악평 20회",                 "cur": _st("badGiven"), "goal": 20},
+    {"name": "냉혹한 심판관", "cat": "평가", "tier": "hard", "desc": "악평 60회",                 "cur": _st("badGiven"), "goal": 60},
+    {"name": "프로 평가러",   "cat": "평가", "tier": "hard", "desc": "평가 합계 100회",           "cur": lambda c: c["stats"].get("goodGiven", 0) + c["stats"].get("badGiven", 0), "goal": 100},
+    {"name": "회색분자",      "cat": "평가", "tier": "mid",  "desc": "호평·악평 각각 30회 이상",  "cur": lambda c: min(c["stats"].get("goodGiven", 0), c["stats"].get("badGiven", 0)), "goal": 30},
+    {"name": "스파이",        "cat": "평가", "tier": "mid",  "desc": "익명 평가 10회 사용",       "cur": _st("anonUsed"), "goal": 10},
+    {"name": "워렌 버핏",     "cat": "주가", "tier": "mid",  "desc": "주가 50,000p 달성",         "cur": lambda c: c["price"], "goal": 50000},
+    {"name": "만수르",        "cat": "주가", "tier": "hard", "desc": "주가 100,000p 달성",        "cur": lambda c: c["price"], "goal": 100000},
+    {"name": "지하암반수",    "cat": "주가", "tier": "mid",  "desc": "주가 5,000p 이하",          "cur": lambda c: c["price"], "goal": 5000, "lower": True},
+    {"name": "휴지조각",      "cat": "주가", "tier": "hard", "desc": "주가 1,000p 이하",          "cur": lambda c: c["price"], "goal": 1000, "lower": True},
+    {"name": "롤러코스터",    "cat": "주가", "tier": "hard", "desc": "최고 주가 50,000p를 찍은 뒤 20,000p 이하로",
+                              "cur": lambda c: 1 if c["maxPrice"] >= 50000 and c["price"] <= 20000 else 0, "goal": 1},
+    {"name": "절대 방어",     "cat": "방어", "tier": "mid",  "desc": "방패로 악평 7회 막기",      "cur": _st("shieldBlocks"), "goal": 7},
+    {"name": "법정 단골",     "cat": "방어", "tier": "mid",  "desc": "방어 재판 누적 5회",        "cur": _st("defenseTotal"), "goal": 5},
+    {"name": "도마 위의 생선", "cat": "방어", "tier": "mid", "desc": "대기 중인 악평 4개를 한꺼번에", "cur": lambda c: c["pending"], "goal": 4},
+    {"name": "트렌드 세터",   "cat": "방어", "tier": "mid",  "desc": "테마 3개 보유",             "cur": lambda c: c["themes"], "goal": 3},
+    {"name": "성실 개미",     "cat": "클럽", "tier": "easy", "desc": "한 클럽에서 7일 개근",      "cur": _st("perfectWeeks"), "goal": 1},
+    {"name": "마당발",        "cat": "클럽", "tier": "easy", "desc": "클럽 5곳 가입",             "cur": lambda c: c["clubs"], "goal": 5},
+    {"name": "클럽 에이스",   "cat": "클럽", "tier": "mid",  "desc": "주간 미션 기여 1등 3회",    "cur": _st("missionMvp"), "goal": 3},
+    {"name": "우승 클럽",     "cat": "클럽", "tier": "hard", "desc": "클럽 랭킹 1위 클럽의 멤버", "cur": lambda c: 1 if c["champion"] else 0, "goal": 1},
+    {"name": "저축왕",        "cat": "클럽", "tier": "mid",  "desc": "클럽 적금 누적 10,000p",    "cur": _st("savingsTotal"), "goal": 10000},
+    {"name": "타짜",          "cat": "놀이", "tier": "mid",  "desc": "홀짝 100판",                "cur": _st("gamblePlays"), "goal": 100},
+    {"name": "확성기 중독",   "cat": "놀이", "tier": "mid",  "desc": "클럽 확성기 10회 사용",     "cur": _st("megaphoneUsed"), "goal": 10},
+    {"name": "벌칙 수집가",   "cat": "놀이", "tier": "mid",  "desc": "사다리·제비뽑기 벌칙 10번 당첨", "cur": _st("penaltyHits"), "goal": 10},
+    {"name": "통 큰 친구",    "cat": "놀이", "tier": "mid",  "desc": "N빵에서 가장 많이 낸 사람 5회", "cur": _st("splitTop"), "goal": 5},
+]
+TITLE_NAMES = {t["name"] for t in TITLE_DEFS}
+
+
+def add_stat(emails, key: str, n: int = 1):
+    """칭호용 누적 기록(profile.stats.<key>)을 올립니다."""
+    emails = [emails] if isinstance(emails, str) else list(emails)
+    if emails and n: db["users"].update_many({"_id": {"$in": emails}}, {"$inc": {f"profile.stats.{key}": n}})
+
+
+def title_met(t: dict, cur) -> bool:
+    return cur <= t["goal"] if t.get("lower") else cur >= t["goal"]
+
+
+def evaluate_titles(email: str, profile: dict, club_count: int, champion: bool) -> list:
+    """칭호를 새로 주고, 도감에서 없앤 칭호는 회수합니다. 화면용 칭호 도감(진행도 포함)을 돌려줍니다."""
+    ctx = {"stats": profile.get("stats", {}) or {}, "price": profile.get("price", 20000), "maxPrice": profile.get("maxPrice", 20000),
+           "pending": len(profile.get("pending_evals", []) or []), "themes": len(profile.get("ownedThemes", []) or []),
+           "clubs": club_count, "champion": champion}
+    owned = profile.get("titles") or list(BASIC_TITLES)
+    kept = [t for t in owned if t in TITLE_NAMES]
+    catalog, new_titles = [], []
+    for t in TITLE_DEFS:
+        cur = t["cur"](ctx)
+        have = t["name"] in kept
+        if not have and title_met(t, cur):
+            new_titles.append(t["name"]); have = True
+        catalog.append({"name": t["name"], "cat": t["cat"], "tier": t["tier"], "desc": t["desc"],
+                        "owned": have, "cur": cur, "goal": t["goal"], "lower": bool(t.get("lower"))})
+    titles = kept + new_titles
+    if titles != profile.get("titles"):
+        update = {"$set": {"profile.titles": titles}}
+        if profile.get("equippedTitle") and profile["equippedTitle"] not in titles:
+            update["$set"]["profile.equippedTitle"] = ""
+            profile["equippedTitle"] = ""
+        earned = [n for n in new_titles if n not in BASIC_TITLES]   # 기본 칭호는 알림 없이 조용히 줍니다
+        if earned:
+            update["$push"] = {"noti": {"$each": [f"🏅 [업적 달성] 새로운 칭호 '{n}'을(를) 획득했습니다! 프로필에서 장착해보세요." for n in earned], "$position": 0, "$slice": 15}}
+        db["users"].update_one({"_id": email}, update)
+        profile["titles"] = titles
+    return catalog
+
+
 def club_day_key(kst_now: datetime) -> str:
     """클럽 출석의 '하루'는 아침 8시에 바뀝니다. (미션 주간과 같은 기준)"""
     return (kst_now - timedelta(hours=8)).strftime("%Y-%m-%d")
@@ -626,6 +702,11 @@ def settle_mission(room: dict, mission: dict, kst_now: datetime):
         if tickets: inc.update({"profile.goodTickets": tickets, "profile.badTickets": tickets})
         db["users"].update_one({"_id": email}, {"$inc": inc, "$push": {"noti": {"$each": [text], "$position": 0}}})
 
+    # 칭호 기록: 이 클럽에서 7일 개근한 사람, 미션 성공 시 기여 1등
+    add_stat([e for e in room.get("members", []) if all(e in attendance.get(d, []) for d in week_days)], "perfectWeeks")
+    if success and conts:
+        add_stat([e for e, c in conts.items() if c == max(conts.values())], "missionMvp")
+
     if success and total_contrib > 0:
         for email, score in conts.items():
             ratio = score / total_contrib
@@ -669,54 +750,6 @@ def get_user_data(authorization: str = Header(None)):
 
     profile = user_data.get("profile", {})
     profile_modified = False
-
-    owned_titles = profile.get("titles", ["초보 투자자", "눈팅족", "주린이"])
-    stats = profile.get("stats", {})
-    new_titles = []
-    
-    # [업적 조건 검사]
-    good_given = stats.get("goodGiven", 0)
-    bad_given = stats.get("badGiven", 0)
-    current_price = profile.get("price", 20000)
-    max_price = profile.get("maxPrice", 20000)
-    shield_count = profile.get("shieldCount", 0)
-    anon_tickets = profile.get("anonTickets", 0)
-    owned_themes = profile.get("ownedThemes", [])
-    pending_evals = profile.get("pending_evals", [])
-    defense_count = profile.get("defense_count", 0)
-
-    # 1. 기존 조건 (5종)
-    if good_given >= 15 and "날개 잃은 천사" not in owned_titles: new_titles.append("날개 잃은 천사")
-    if bad_given >= 15 and "어둠의 암살자" not in owned_titles: new_titles.append("어둠의 암살자")
-    if anon_tickets >= 10 and "스파이" not in owned_titles: new_titles.append("스파이")
-    if current_price >= 50000 and "워렌 버핏" not in owned_titles: new_titles.append("워렌 버핏")
-    if current_price <= 5000 and "지하암반수" not in owned_titles: new_titles.append("지하암반수")
-
-    # 2. 신규 평가 성향 조건
-    if good_given >= 40 and "평화주의자" not in owned_titles: new_titles.append("평화주의자")
-    if bad_given >= 40 and "냉혹한 심판관" not in owned_titles: new_titles.append("냉혹한 심판관")
-    if (good_given + bad_given) >= 80 and "프로 평가러" not in owned_titles: new_titles.append("프로 평가러")
-    if good_given >= 10 and bad_given >= 30 and "회색분자" not in owned_titles: new_titles.append("회색분자")
-
-    # 3. 신규 자산 규모 조건
-    if current_price >= 100000 and "만수르" not in owned_titles: new_titles.append("만수르")
-    if current_price <= 1000 and "휴지조각" not in owned_titles: new_titles.append("휴지조각")
-    if max_price >= 50000 and current_price <= 20000 and "롤러코스터" not in owned_titles: new_titles.append("롤러코스터")
-
-    # 4. 신규 아이템/테마/위기 조건
-    if shield_count >= 7 and "절대 방어" not in owned_titles: new_titles.append("절대 방어")
-    if anon_tickets >= 10 and "그림자 군주" not in owned_titles: new_titles.append("그림자 군주")
-    if len(owned_themes) >= 3 and "트렌드 세터" not in owned_titles: new_titles.append("트렌드 세터")
-    if defense_count >= 5 and "법정 단골" not in owned_titles: new_titles.append("법정 단골")
-    if len(pending_evals) >= 4 and "도마 위의 생선" not in owned_titles: new_titles.append("도마 위의 생선")
-    
-    if new_titles:
-        owned_titles.extend(new_titles)
-        profile["titles"] = owned_titles
-        profile_modified = True
-        if "noti" not in user_data: user_data["noti"] = []
-        for t in new_titles:
-            user_data["noti"].insert(0, f"🏅 [업적 달성] 새로운 칭호 '{t}'을(를) 획득했습니다! 프로필에서 장착해보세요.")
 
     # 🔥 알림이 15개가 넘어가면 가장 오래된 것부터 슬라이스 후 자동 저장
     if "noti" in user_data and len(user_data["noti"]) > 15:
@@ -817,8 +850,11 @@ def get_user_data(authorization: str = Header(None)):
                 db["system"].update_one({"_id": "global"}, {"$set": {"megaphone": "", "megaphone_time": None}})
 
     daily_event_msg = sys_data.get("daily_event_msg", "") if sys_data else ""
+    champion = bool(top_clubs) and email in top_clubs[0].get("members", [])
+    title_catalog = evaluate_titles(email, profile, len(my_rooms), champion)
+    noti = (db["users"].find_one({"_id": email}, {"noti": 1}) or {}).get("noti", [])
     return {
-        "isNewUser": False, "profile": hide_anonymous_evaluators(profile), "noti": user_data.get("noti", []),
+        "isNewUser": False, "profile": hide_anonymous_evaluators(profile), "noti": noti, "title_catalog": title_catalog,
         "my_rooms": my_rooms, "global_ranking": global_ranking, "club_ranking": club_ranking, "my_club_ranks": my_club_ranks, "megaphone_msg": megaphone_msg,
         "daily_event_msg": daily_event_msg # 🔥 이벤트 속보 데이터 추가
     }
@@ -1043,7 +1079,9 @@ def evaluate_user(data: EvalData, authorization: str = Header(None)):
             if anon_used:  # 악평권이 없으면 먼저 쓴 익명권은 돌려줍니다.
                 db["users"].update_one({"_id": data.evaluator_email}, {"$inc": {"profile.anonTickets": 1}})
             return {"status": "error", "message": "악평권이 부족합니다!"}
-        if anon_used: update_mission_progress(email, "use_anon_ticket", 1)
+        if anon_used:
+            update_mission_progress(email, "use_anon_ticket", 1)
+            add_stat(data.evaluator_email, "anonUsed")
 
         # 🔥 무지개 반사(실드) 원자적 차감 → 성공하면 악평 무효
         shield_update = db["users"].update_one(
@@ -1051,6 +1089,7 @@ def evaluate_user(data: EvalData, authorization: str = Header(None)):
             {"$inc": {"profile.shieldCount": -1}}
         )
         if shield_update.modified_count > 0:
+            add_stat(data.target_email, "shieldBlocks")
             remaining = db["users"].find_one({"_id": data.target_email}, {"profile.shieldCount": 1})["profile"].get("shieldCount", 0)
             db["users"].update_one({"_id": data.target_email}, {"$push": {"noti": {"$each": [f"🛡️ [무지개 반사 방어 성공!] {evaluator_name}님이 나에게 악평(-{data.intensity}%)을 날렸지만, 방어권이 자동 사용되어 완벽하게 튕겨냈습니다! (남은 방어권: {remaining}개)"], "$position": 0}}})
             send_push_notification(data.target_email, "🛡️ 무지개 반사 발동!", f"{evaluator_name}님의 악평을 방어했습니다!")
@@ -1131,6 +1170,7 @@ def respond_pending_evaluation(data: RespondEvalData, authorization: str = Heade
             {**count_update, "$pull": {"profile.pending_evals": {"id": data.eval_id}}},
             return_document=ReturnDocument.AFTER
         )
+        if claim: add_stat(email, "defenseTotal")
         if not claim:
             if profile.get("price", 20000) < 1000: return {"status": "error", "message": "계좌에 1,000p 이상이 있어야 재판을 발의할 수 있습니다."}
             return {"status": "error", "message": "이미 처리된 악평입니다."}
@@ -1257,6 +1297,7 @@ def send_chat(data: dict, authorization: str = Header(None)):
         if mega_update.modified_count == 0:
             return {"status": "error", "message": "확성기 티켓이 부족합니다."}
         update_mission_progress(email, "use_megaphone", 1, room_code)
+        add_stat(email, "megaphoneUsed")
 
     # 저장할 메시지 객체 생성 (안전하게 문자열 시간으로 저장)
     new_message = {
@@ -1559,6 +1600,7 @@ def room_gamble(data: GambleData, authorization: str = Header(None)):
         msg = f"🎲 주사위 {dice} ({result_str})... 도박 실패. 💸 500p를 잃으셨습니다."
 
     update_mission_progress(email, "gamble_play", 1, data.room_code)  # 이기든 지든 이 클럽 '타짜의 품격'에 1판
+    add_stat(email, "gamblePlays")
 
     if "priceHistory" not in profile:
         db["users"].update_one({"_id": email}, {"$set": {"profile.priceHistory": [profile.get("basePrice", 20000)], "profile.timeHistory": ["시작"]}})
@@ -1637,6 +1679,7 @@ def finish_draw(room_code: str, game: dict, auto: bool = False):
         {"$set": {"minigames.$.status": "done", "minigames.$.drawn": drawn, "minigames.$.draw_count": len(drawn)}}
     )
     if res.modified_count == 0: return  # 이미 다른 요청이 마감함
+    add_stat([d["email"] for d in drawn if d.get("auto") and d["win"]], "penaltyHits")
     names = game.get("names", {})
     winners = [names.get(d["email"], "?") for d in drawn if d["win"]]
     room_system_message(room_code, f"🎟️ [제비뽑기 결과] '{game['prize']}' 당첨: {', '.join(winners)}" + (" (24시간이 지나 남은 제비는 자동으로 뽑았어요)" if auto else ""))
@@ -1692,6 +1735,7 @@ def create_minigame(data: MinigameCreateData, authorization: str = Header(None))
         ladder = make_ladder(n)
         outcome = [results[ladder["ends"][i]] for i in range(n)]
         game.update({"status": "done", "results": results, "ladder": ladder, "outcome": outcome})
+        add_stat([participants[i] for i in range(n) if outcome[i] != "통과"], "penaltyHits")
         summary = ", ".join(f"{order_names[i]} → {outcome[i]}" for i in range(n))
         msg = f"🪜 [사다리타기{(' · ' + title) if title else ''}] {summary}"
     elif data.type == "draw":
@@ -1708,6 +1752,7 @@ def create_minigame(data: MinigameCreateData, authorization: str = Header(None))
             return {"status": "error", "message": "총 금액은 1원 ~ 1,000만 원까지 넣을 수 있어요."}
         shares = split_amount(data.total, n)
         game.update({"status": "done", "total": data.total, "shares": shares})
+        if max(shares) > 0: add_stat([participants[i] for i in range(n) if shares[i] == max(shares)], "splitTop")
         summary = ", ".join(f"{order_names[i]} {shares[i]:,}원" for i in range(n))
         msg = f"🍽️ [N빵 룰렛{(' · ' + title) if title else ''}] 총 {data.total:,}원 → {summary}"
 
@@ -1746,6 +1791,7 @@ def draw_lot(data: MinigameDrawData, authorization: str = Header(None)):
     name = game["names"].get(email, "?")
     room_system_message(data.room_code, f"🎟️ {name}님이 제비를 뽑았어요 → {'🎉 ' + game['prize'] + ' 당첨!' if win else '😮‍💨 통과'}")
     count_minigame_mission(data.room_code, [email])
+    if win: add_stat(email, "penaltyHits")
     if k + 1 >= len(game["participants"]):
         game["drawn"] = game.get("drawn", []) + [{"email": email, "win": win}]
         finish_draw(data.room_code, game)
@@ -1847,6 +1893,7 @@ def club_savings(data: SavingsData, authorization: str = Header(None)):
     if counted < amount:
         db["users"].update_one({"_id": email}, {"$inc": {"profile.price": amount - counted, f"{key}.amount": -(amount - counted)}})
     if counted <= 0: return {"status": "error", "message": "이미 적금 목표를 채웠어요!"}
+    add_stat(email, "savingsTotal", counted)
     note = f" (요청한 {data.amount:,}p 중 한도만큼만 넣었어요)" if counted < data.amount else ""
     return {"status": "success", "message": f"🐷 클럽 금고에 {counted:,}p를 넣었어요!{note} 목표를 채우면 월요일에 이자 20%를 붙여 돌려받아요."}
 
@@ -1902,8 +1949,7 @@ def equip_title(data: TitleData, authorization: str = Header(None)):
         
     profile = user.get("profile", {})
     
-    # 지금은 테스트를 위해 기본 칭호 3개를 줍니다. (나중에 업적 달성 시 추가하는 로직을 만들면 됩니다)
-    owned_titles = profile.get("titles", ["초보 투자자", "눈팅족", "주린이"])
+    owned_titles = [t for t in (profile.get("titles") or BASIC_TITLES) if t in TITLE_NAMES]
     
     # 칭호를 해제(빈 문자열 "")하거나, 내가 보유한 칭호일 때만 저장 허용
     if data.title != "" and data.title not in owned_titles:
