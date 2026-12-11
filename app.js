@@ -657,7 +657,7 @@ function getCalendarHtml(room) {
                     return `
                         <div style="display:flex; justify-content:space-between; align-items:center; background:white; padding:8px; border-radius:6px; margin-bottom:6px; border:1px solid #eee; border-left:4px solid ${indicatorColor};">
                             <div style="font-size:13px; color:#333d4b; text-align:left;"><b>${escapeHtml(e.title)}</b> ${dateTag} <span style="font-size:11px; color:#8b95a1;">(${escapeHtml(e.creator_name)})</span></div>
-                            <button onclick="deleteEvent('${e.id}')" style="background:none; border:none; padding:4px; cursor:pointer; font-size:12px;">❌</button>
+                            ${(!e.creator_email || e.creator_email === myEmail) ? `<button onclick="deleteEvent('${e.id}')" style="background:none; border:none; padding:4px; cursor:pointer; font-size:12px;">❌</button>` : ''}
                         </div>
                     `; 
                 }).join('')}
@@ -1127,34 +1127,36 @@ function renderClubRanking() {
         </div>`;
 }
 
-// 🔥 변경됨: 알림함 상단의 푸시 알림 버튼을 제거 (설정창으로 이동)
+// 🔔 알림 탭: 맨 위에 '대기 중인 악평'(이의제기/승인 버튼), 그 아래에 알림 목록
+function renderPendingEvals() {
+    const pend = (myProfile && myProfile.pending_evals) || [];
+    if (!pend.length) return '';
+    return `<div style="font-size:13px; font-weight:bold; color:#c62828; margin-bottom:8px;">🚨 대기 중인 악평 ${pend.length}건 <span style="font-weight:normal; color:#8b95a1; font-size:11px;">(24시간 안에 안 고르면 자동 승인돼요)</span></div>` + pend.map(p => {
+        const left = p.timestamp ? formatRemaining(new Date(new Date(p.timestamp.endsWith('Z') ? p.timestamp : p.timestamp + 'Z').getTime() + 24 * 3600000).toISOString()) : '';
+        return `<div class="info-card" style="border-left:4px solid #ff3b30; background:#fff7f7; text-align:left; font-size:14px; line-height:1.5;">
+            <div><b>👎 ${escapeHtml(p.evaluator_name)}</b>님의 악평 (-${Number(p.intensity) || 0}%)${left ? ` <span style="font-size:11px; color:#8b95a1;">· ${left.replace('곧 정산', '곧 자동 승인')}</span>` : ''}</div>
+            <div style="font-size:13px; color:#4e5968; margin-top:4px;">사유: ${escapeHtml(p.reason)}</div>
+            <div style="display:flex; gap:8px; margin-top:12px;">
+                <button onclick="respondPending('${escapeHtml(p.id)}', 'defend')" style="flex:1; padding:8px; background:#f39c12; color:white; border:none; border-radius:8px; font-weight:bold; cursor:pointer; font-size:12px;">⚖️ 이의제기 방어 (1,000p)</button>
+                <button onclick="respondPending('${escapeHtml(p.id)}', 'approve')" style="flex:1; padding:8px; background:#3182f6; color:white; border:none; border-radius:8px; font-weight:bold; cursor:pointer; font-size:12px;">👍 승인 (감수)</button>
+            </div>
+        </div>`;
+    }).join('') + '<div style="height:10px;"></div>';
+}
+
 function renderNoti() {
     const list = document.getElementById('noti-list'); if(!list) return;
-    
+    const pendingHtml = renderPendingEvals();
     if (myNotifications.length === 0) {
-        list.innerHTML = `<div style="text-align:center; padding:50px 20px; color:#8b95a1; background:#f9fafb; border-radius:16px;">수신된 평판 알림이 없습니다.</div>`;
+        list.innerHTML = pendingHtml + (pendingHtml ? '' : `<div style="text-align:center; padding:50px 20px; color:#8b95a1; background:#f9fafb; border-radius:16px;">수신된 평판 알림이 없습니다.</div>`);
         return;
     }
-    
-    list.innerHTML = myNotifications.map(n => {
+    list.innerHTML = pendingHtml + myNotifications.map(n => {
         let cardStyle = "background:white;";
         if (n.includes('👍 [호평]')) cardStyle = "border-left: 4px solid #ff3b30;";
         else if (n.includes('🛡️ [무지개')) cardStyle = "border-left: 4px solid #34c759; background:#f4fbf7;";
-        else if (n.includes('⏳ [자동 수락]') || n.includes('👎 [악평]')) cardStyle = "border-left: 4px solid #3182f6;";
-        
-        let actionBtn = "";
-        if (myProfile.pending_evals && myProfile.pending_evals.length > 0) {
-            const pending = myProfile.pending_evals.find(p => n.includes(p.reason) && n.includes(p.evaluator_name));
-            if (pending) {
-                actionBtn = `
-                    <div style="display:flex; gap:8px; margin-top:12px;">
-                        <button onclick="respondPending('${pending.id}', 'defend')" style="flex:1; padding:8px; background:#f39c12; color:white; border:none; border-radius:8px; font-weight:bold; cursor:pointer; font-size:12px;">⚖️ 이의제기 방어 (1,000p)</button>
-                        <button onclick="respondPending('${pending.id}', 'approve')" style="flex:1; padding:8px; background:#3182f6; color:white; border:none; border-radius:8px; font-weight:bold; cursor:pointer; font-size:12px;">👍 승인 (감수)</button>
-                    </div>
-                `;
-            }
-        }
-        return `<div class="info-card" style="${cardStyle} text-align:left; font-size:14px; line-height:1.5;">${escapeHtml(n)}${actionBtn}</div>`;
+        else if (n.includes('⏳ [자동 수락]') || n.includes('👎 [악평')) cardStyle = "border-left: 4px solid #3182f6;";
+        return `<div class="info-card" style="${cardStyle} text-align:left; font-size:14px; line-height:1.5;">${escapeHtml(n)}</div>`;
     }).join('');
 }
 
@@ -1373,8 +1375,9 @@ async function createNewRoom() {
         if(data.status === 'success') { 
             alert(`🎉 클럽 생성 완료!\n초대 코드: [ ${data.room_code} ]`); 
             await forceSync(); 
-            // triggerConfetti(); <-- 이 줄이 삭제되었습니다!
-        } 
+        } else {
+            alert(data.message);
+        }
     } catch(err) { 
         alert("서버 오류"); 
     } finally { 
@@ -1836,7 +1839,7 @@ window.deleteEvent = async function(eventId) {
             showToast("❌ 일정을 삭제했습니다.");
             await forceSync(); // 화면 실시간 갱신
         } else {
-            alert("일정 삭제에 실패했습니다.");
+            alert(data.message || "일정 삭제에 실패했습니다.");
         }
     } catch (err) {
         alert("일정 삭제 중 서버 통신 오류가 발생했습니다.");
