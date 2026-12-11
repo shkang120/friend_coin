@@ -12,6 +12,7 @@ from dotenv import load_dotenv
 from datetime import datetime, timedelta
 from pywebpush import webpush, WebPushException
 import json
+import base64
 import re
 from urllib.parse import urlparse
 import asyncio
@@ -86,97 +87,28 @@ async def run_background_scheduler():
                 )
             
             # 1. 만료된 악평(pending_evals) 검사 및 강제 수락
-            for user in db["users"].find({"profile.pending_evals": {"$exists": True, "$not": {"$size": 0}}}):
+            #    대기열에서 먼저 꺼낸($pull) 경우에만 반영해서, 같은 순간 '승인'을 눌러도 두 번 깎이지 않아요.
+            time_str = kst_now.strftime("%m.%d %H:%M")
+            cut_24h = (datetime.utcnow() - timedelta(hours=24)).isoformat()
+            for user in db["users"].find({"profile.pending_evals": {"$elemMatch": {"timestamp": {"$lt": cut_24h}}}}, {"profile.pending_evals": 1}):
                 email = user["_id"]
-                profile = user.get("profile", {})
-                pending_list = profile.get("pending_evals", [])
-                new_pending = []
-                profile_modified = False
-                
-                for e in pending_list:
-                    created = parse_time_safe(e.get("timestamp"))
-                    if created and datetime.utcnow() >= created + timedelta(hours=24):
-                        base_p = profile.get("basePrice", 20000)
-                        change_amount = base_p * (e["intensity"] * 0.01)
-                        profile["price"] = profile.get("price", 20000) - change_amount
-                        
-                        if "priceHistory" not in profile: 
-                            profile["priceHistory"] = [base_p]
-                            profile["timeHistory"] = ["시작"]
-                        profile["priceHistory"].append(profile["price"])
-                        profile["timeHistory"].append(kst_now.strftime("%m.%d %H:%M"))
-                        
-                        noti_list = user.get("noti", [])
-                        msg = f"⏳ [자동 수락] 24시간 무응답으로 {e['evaluator_name']}님의 악평 강제 승인 (-{e['intensity']}% 적용)"
-                        noti_list.insert(0, msg)
-                        
-                        max_p = profile.get("maxPrice", 20000)
-                        if profile["price"] <= (max_p * 0.3) and not profile.get("narackStartTime"):
-                            profile["narackStartTime"] = datetime.utcnow().isoformat()
-                            profile["narackLastHitEmail"] = e["evaluator_email"]
-                            
-                        profile_modified = True
-                        
-                        # 푸시 알림 전송 시도
-                        send_push_notification(email, "⏳ 악평 자동 수락", "24시간이 경과하여 악평이 자동 반영되었습니다.")
-                    else:
-                        new_pending.append(e)
-                
-                if profile_modified:
-                    profile["pending_evals"] = new_pending
-                    db["users"].update_one({"_id": email}, {"$set": {"profile": profile, "noti": noti_list}})
+                for e in user.get("profile", {}).get("pending_evals", []):
+                    if e.get("timestamp", "") >= cut_24h: continue
+                    claim = db["users"].update_one({"_id": email, "profile.pending_evals.id": e["id"]},
+                                                   {"$pull": {"profile.pending_evals": {"id": e["id"]}}})
+                    if claim.modified_count == 0: continue
+                    apply_bad_eval(email, e, time_str, f"⏳ [자동 수락] 24시간 무응답으로 {e['evaluator_name']}님의 악평 강제 승인 (-{e['intensity']}% 적용)")
+                    send_push_notification(email, "⏳ 악평 자동 수락", "24시간이 경과하여 악평이 자동 반영되었습니다.")
 
             # 2. 만료된 재판(agendas) 검사 및 강제 종결
-            for room in db["rooms"].find({"agendas": {"$exists": True, "$not": {"$size": 0}}}):
-                room_modified = False
-                surviving_agendas = []
-                
+            #    24시간 지난 진행 중 재판은 가결 처리(안건을 닫는 데 성공한 경우에만 집행), 48시간 지난 기록은 삭제
+            cut_48h = (datetime.utcnow() - timedelta(hours=48)).isoformat()
+            for room in db["rooms"].find({"agendas": {"$elemMatch": {"status": "active", "created_at": {"$lt": cut_24h}}}}, {"agendas": 1}):
                 for a in room.get("agendas", []):
-                    created = parse_time_safe(a.get("created_at"))
-                    
-                    # 48시간 지난 기록은 삭제
-                    if created and datetime.utcnow() >= created + timedelta(hours=48):
-                        room_modified = True
-                        continue
-                        
-                    # 24시간 지났고 아직 진행 중(active)인 재판 강제 가결
-                    if a.get("status") == "active" and created and datetime.utcnow() >= created + timedelta(hours=24):
-                        a["status"] = "resolved"
-                        a["agreeVotes"] = 999  # 압도적 찬성으로 처리
-                        room_modified = True
-                        
-                        target_user = db["users"].find_one({"_id": a["target_email"]})
-                        if target_user:
-                            t_prof = target_user.get("profile", {})
-                            t_noti = target_user.get("noti", [])
-                            
-                            if a["type"] == "delist":
-                                t_prof["status"] = "delisted"
-                                t_prof["price"] = 0
-                                t_noti.insert(0, f"💀 [상장폐지] 24시간 무응답으로 상장폐지 재판이 자동 가결되었습니다.")
-                                send_push_notification(a["target_email"], "💀 상장폐지 확정", "재판에서 패소하여 상장폐지 되었습니다.")
-                                
-                            elif a["type"] == "revival":
-                                t_prof["status"] = "active"
-                                t_prof["price"] = 10000
-                                t_noti.insert(0, f"🌱 [회생 가결] 24시간 무응답으로 회생 재판이 자동 가결되었습니다.")
-                                
-                            elif a["type"] == "kick":
-                                db["rooms"].update_one({"_id": room["_id"]}, {"$pull": {"members": a["target_email"]}})
-                                t_noti.insert(0, f"🚪 [클럽 퇴장] 24시간 무응답으로 클럽에서 내보내졌습니다.")
-                                
-                            elif a["type"] == "defense":
-                                # 방어 재판도 24시간 무응답이면 '악평 정당' 판결로 처리 (소송비만 날아가던 버그 수정)
-                                apply_defense_loss(a, target_user, kst_now)
-                                t_noti = target_user["noti"]
-                                send_push_notification(a["target_email"], "⚖️ 방어 재판 종료", "24시간 동안 결론이 나지 않아 악평이 반영되었습니다.")
-                            
-                            db["users"].update_one({"_id": a["target_email"]}, {"$set": {"profile": t_prof, "noti": t_noti}})
-                            
-                    surviving_agendas.append(a)
-                    
-                if room_modified:
-                    db["rooms"].update_one({"_id": room["_id"]}, {"$set": {"agendas": surviving_agendas}})
+                    if a.get("status") != "active" or a.get("created_at", "") >= cut_24h: continue
+                    if close_agenda(room["_id"], a["id"], "resolved"):
+                        execute_verdict(room["_id"], a, time_str, auto=True)
+            db["rooms"].update_many({"agendas.created_at": {"$lt": cut_48h}}, {"$pull": {"agendas": {"created_at": {"$lt": cut_48h}}}})
 
             # 🎟️ 24시간 지난 제비뽑기는 남은 제비를 자동으로 나눠주고 마감합니다
             expire_before = (datetime.utcnow() - timedelta(hours=MINIGAME_DRAW_HOURS)).isoformat()
@@ -548,55 +480,127 @@ def is_valid_nickname(name) -> bool:
 def is_safe_image_url(url) -> bool:
     return isinstance(url, str) and len(url) <= 500 and bool(SAFE_URL_RE.match(url))
 
-# 🔒 다른 사람에게 보여주면 안 되는 프로필 필드 (익명 공격자 이메일, 보유 아이템, 개인 설정 등)
-PRIVATE_PROFILE_FIELDS = {
-    "pending_evals", "narackLastHitEmail", "anonTickets", "shieldCount", "clubMegaphones",
-    "nickname_color_tickets", "roomAliases", "goodTickets", "badTickets",
-    "lastDailyAttendance", "lastDailyAdBonus", "lastAdTicketMonday", "weeklyTicketsClaimed",
-    "lastRefillMonday", "defense_count", "defense_month",
+# 🔒 다른 사람(클럽원·전국 랭킹)에게 보여줘도 되는 프로필 필드만 골라서 보냅니다. (허용 목록 방식)
+#    새 필드를 만들면 여기에 넣지 않는 한 자동으로 숨겨져요. (예: 클럽 코드가 들어가는 savingsDaily)
+PUBLIC_PROFILE_FIELDS = {
+    "name", "profileImage", "profileTheme", "nameColor", "equippedTitle", "emoji",
+    "status", "price", "basePrice", "maxPrice", "priceHistory", "timeHistory",
 }
 
 def public_profile(prof: dict) -> dict:
-    return {k: v for k, v in prof.items() if k not in PRIVATE_PROFILE_FIELDS}
+    return {k: v for k, v in (prof or {}).items() if k in PUBLIC_PROFILE_FIELDS}
+
+def agenda_for_client(a: dict) -> dict:
+    """안건을 화면에 보낼 때 공격자 이메일이 든 악평 원본(associated_eval)은 빼고 보냅니다. (익명 공격자 노출 방지)"""
+    return {k: v for k, v in a.items() if k not in ("associated_eval", "deposit")}
+
+# 📬 알림·주가 기록 공통 도우미: 프로필을 통째로 덮어쓰지 않고 필요한 칸만 바꿔서,
+#    같은 순간 다른 요청이 바꾼 값이 사라지지 않게 합니다.
+NOTI_LIMIT = 15             # 알림은 최근 15개만 보관
+PRICE_HISTORY_LIMIT = 200   # 주가 그래프 점은 최근 200개만 보관
+
+def noti_each(*msgs) -> dict:
+    """알림을 맨 앞에 넣고 최근 NOTI_LIMIT개만 남기는 $push 값"""
+    return {"$each": list(msgs), "$position": 0, "$slice": NOTI_LIMIT}
+
+def push_noti(email: str, *msgs):
+    db["users"].update_one({"_id": email}, {"$push": {"noti": noti_each(*msgs)}})
+
+def record_price(email: str, price, time_str: str):
+    """주가 그래프에 점 하나를 추가합니다."""
+    db["users"].update_one({"_id": email}, {"$push": {
+        "profile.priceHistory": {"$each": [price], "$slice": -PRICE_HISTORY_LIMIT},
+        "profile.timeHistory": {"$each": [time_str], "$slice": -PRICE_HISTORY_LIMIT},
+    }})
+
+def change_price(email: str, delta, time_str: str, noti=None):
+    """주가를 delta만큼 원자적으로 바꾸고 그래프에 기록합니다. 바뀐 주가를 돌려줘요(유저가 없으면 None)."""
+    update = {"$inc": {"profile.price": delta}}
+    if noti: update["$push"] = {"noti": noti_each(*noti)}
+    u = db["users"].find_one_and_update({"_id": email}, update, projection={"profile.price": 1}, return_document=ReturnDocument.AFTER)
+    if not u: return None
+    price = u["profile"]["price"]
+    record_price(email, price, time_str)
+    return price
+
+def mark_narack_if_low(email: str, hitter_email, hitter_name):
+    """최고가 대비 30% 이하로 떨어졌고 아직 나락 표시가 없으면 나락 시작을 기록합니다."""
+    db["users"].update_one(
+        {"_id": email, "profile.narackStartTime": {"$in": [None, ""]},
+         "$expr": {"$lte": ["$profile.price", {"$multiply": [{"$ifNull": ["$profile.maxPrice", 20000]}, 0.3]}]}},
+        {"$set": {"profile.narackStartTime": datetime.utcnow().isoformat(),
+                  "profile.narackLastHitEmail": hitter_email, "profile.narackLastHitName": hitter_name}})
+
+def apply_bad_eval(email: str, ev: dict, time_str: str, noti_msg: str):
+    """확정된 악평을 주가에 반영합니다. (대기열에서 먼저 꺼낸 요청만 호출)"""
+    base = ((db["users"].find_one({"_id": email}, {"profile.basePrice": 1}) or {}).get("profile") or {}).get("basePrice", 20000)
+    change_price(email, -base * ev["intensity"] * 0.01, time_str, noti=[noti_msg])
+    mark_narack_if_low(email, ev.get("evaluator_email"), ev.get("evaluator_name"))
 
 def hide_anonymous_evaluators(prof: dict) -> dict:
-    """내 악평 대기열에서 익명 공격자의 이메일을 지운 사본을 돌려줍니다."""
-    safe = dict(prof)
+    """내 악평 대기열·나락 기록에서 공격자 이메일을 지운 사본을 돌려줍니다. (화면은 이름만 씀)"""
+    safe = {k: v for k, v in prof.items() if k != "narackLastHitEmail"}
     safe["pending_evals"] = [
         {k: v for k, v in e.items() if k != "evaluator_email"} if e.get("evaluator_name") == "익명(???)" else e
         for e in prof.get("pending_evals", [])
     ]
     return safe
 
-def apply_defense_loss(target_agenda: dict, target_user: dict, kst_now: datetime):
-    """방어 재판 패소: 피고에게 악평을 반영하고(저장은 호출한 쪽에서), 공격자에게 위자료 1,000p 지급"""
-    assoc = target_agenda["associated_eval"]
-    prof = target_user["profile"]
-    base_p = prof.get("basePrice", 20000)
-    prof["price"] = prof.get("price", 20000) - base_p * (assoc["intensity"] * 0.01)
-
-    if "priceHistory" not in prof: prof["priceHistory"] = [base_p]; prof["timeHistory"] = ["시작"]
-    prof["priceHistory"].append(prof["price"])
-    prof["timeHistory"].append(kst_now.strftime("%m.%d %H:%M"))
-
-    target_user.setdefault("noti", []).insert(0, f"⚖️ [재판 패소] 악평 정당화 판결 확정 (-{assoc['intensity']}% 적용): {assoc['reason']}")
-
-    if prof["price"] <= (prof.get("maxPrice", 20000) * 0.3) and not prof.get("narackStartTime"):
-        prof["narackStartTime"] = datetime.utcnow().isoformat()
-        prof["narackLastHitEmail"] = assoc["evaluator_email"]
-
-    evaluator_email = assoc.get("evaluator_email")
+def apply_defense_loss(agenda: dict, time_str: str):
+    """방어 재판 패소: 피고에게 악평을 반영하고, 공격자에게 위자료 1,000p 지급"""
+    ev = agenda["associated_eval"]
+    apply_bad_eval(agenda["target_email"], ev, time_str, f"⚖️ [재판 패소] 악평 정당화 판결 확정 (-{ev['intensity']}% 적용): {ev['reason']}")
+    evaluator_email = ev.get("evaluator_email")
     if evaluator_email and evaluator_email != "anonymous@system.com":
-        # 위자료는 원자적으로 지급 (공격자의 다른 데이터를 덮어쓰지 않음)
-        e_user = db["users"].find_one_and_update(
-            {"_id": evaluator_email},
-            {"$inc": {"profile.price": 1000},
-             "$push": {"noti": {"$each": [f"💸 [위자료 입금] {target_agenda['target_name']}님이 제기한 방어 재판에서 승소하여 위자료 1,000p를 받았습니다!"], "$position": 0}}},
-            return_document=ReturnDocument.AFTER
-        )
-        if e_user:
-            db["users"].update_one({"_id": evaluator_email},
-                                   {"$push": {"profile.priceHistory": e_user["profile"]["price"], "profile.timeHistory": kst_now.strftime("%m.%d %H:%M")}})
+        change_price(evaluator_email, 1000, time_str,
+                     noti=[f"💸 [위자료 입금] {agenda['target_name']}님이 제기한 방어 재판에서 승소하여 위자료 1,000p를 받았습니다!"])
+
+def close_agenda(room_code: str, agenda_id: str, new_status: str) -> bool:
+    """진행 중(active)인 안건을 종료 상태로 딱 한 번만 바꿉니다. 바꾼 요청만 판결을 집행해요."""
+    res = db["rooms"].update_one(
+        {"_id": room_code, "agendas": {"$elemMatch": {"id": agenda_id, "status": "active"}}},
+        {"$set": {"agendas.$.status": new_status}})
+    return res.modified_count == 1
+
+def execute_verdict(room_code: str, a: dict, time_str: str, auto: bool = False) -> str:
+    """가결된 안건의 판결을 집행하고 결과 문구를 돌려줍니다. (auto: 24시간 무응답 자동 가결)"""
+    t_email, t_name = a["target_email"], a.get("target_name", "")
+    if a["type"] == "kick":
+        db["rooms"].update_one({"_id": room_code}, {"$pull": {"members": t_email}})
+        push_noti(t_email, f"🚪 [클럽 퇴장] {'24시간 무응답으로' if auto else '다수결에 의해'} 클럽에서 내보내졌습니다.")
+        creator = a.get("creator_email")
+        if creator and creator != "system":
+            push_noti(creator, f"🚪 [내보내기 가결] {t_name}님을 내보내는 안건이 통과되었습니다.")
+        return f"과반수 찬성으로 {t_name}님이 클럽에서 나갔습니다."
+    if a["type"] == "delist":
+        db["users"].update_one({"_id": t_email}, {
+            "$set": {"profile.status": "delisted", "profile.price": 0},
+            "$push": {"noti": noti_each(f"💀 [상장폐지] {'24시간 무응답으로 ' if auto else ''}상장폐지 재판이 가결되었습니다.")}})
+        record_price(t_email, 0, time_str)
+        send_push_notification(t_email, "💀 상장폐지 확정", "재판에서 패소하여 상장폐지 되었습니다.")
+        return f"{t_name}님이 최종 상장폐지되었습니다."
+    if a["type"] == "revival":
+        db["users"].update_one({"_id": t_email}, {
+            "$set": {"profile.status": "active", "profile.price": 10000},
+            "$push": {"noti": noti_each(f"🌱 [회생 가결] {'24시간 무응답으로 ' if auto else ''}회생 재판이 가결되어 재상장되었습니다!")}})
+        record_price(t_email, 10000, time_str)
+        return f"{t_name}님이 기적적으로 회생(재상장) 되었습니다!"
+    if a["type"] == "defense":
+        apply_defense_loss(a, time_str)
+        if auto: send_push_notification(t_email, "⚖️ 방어 재판 종료", "24시간 동안 결론이 나지 않아 악평이 반영되었습니다.")
+        return f"[재판 패소] 배심원단이 악평을 정당하다고 판결했습니다! {t_name}님의 주가가 하락합니다."
+    return "안건이 가결되었습니다."
+
+def execute_rejection(a: dict, time_str: str) -> str:
+    """부결된 안건의 뒷처리를 하고 결과 문구를 돌려줍니다."""
+    if a["type"] == "kick":
+        push_noti(a["target_email"], "🚪 [내보내기 부결] 나를 내보내려던 투표가 부결되었습니다.")
+        return "반대표가 많아 내보내기 안건이 기각되었습니다."
+    if a["type"] == "defense":
+        change_price(a["target_email"], 1100, time_str,
+                     noti=["🎉 [재판 승소] 방어에 성공하여 소송 비용 환급 및 승소 위자료를 포함해 총 1,100p를 지급받았습니다!"])
+        return f"[재판 승소] 배심원단이 기각하여 {a.get('target_name', '')}님이 방어에 성공했습니다! 악평은 무효 소멸됩니다."
+    return "반대표가 많아 안건이 최종 기각되었습니다."
 
 # 🔥 [미션 헬퍼 함수] 유저가 미션 행동을 하면 '그 행동을 한 클럽'의 미션 점수만 올려줍니다.
 def _change_mission(room_code: str, mission_type: str, change) -> int:
@@ -749,12 +753,10 @@ def get_user_data(authorization: str = Header(None)):
     if not user_data: return {"isNewUser": True, "profile": {}, "noti": [], "my_rooms": [], "global_ranking": []}
 
     profile = user_data.get("profile", {})
-    profile_modified = False
 
-    # 🔥 알림이 15개가 넘어가면 가장 오래된 것부터 슬라이스 후 자동 저장
-    if "noti" in user_data and len(user_data["noti"]) > 15:
-        user_data["noti"] = user_data["noti"][:15]
-        profile_modified = True
+    # 🔥 알림이 15개가 넘어가면 오래된 것부터 잘라냅니다 (알림 목록만 바꿔요)
+    if len(user_data.get("noti", [])) > NOTI_LIMIT:
+        db["users"].update_one({"_id": email}, {"$push": {"noti": {"$each": [], "$slice": NOTI_LIMIT}}})
 
     kst_now = datetime.utcnow() + timedelta(hours=9)
     days_since_monday = kst_now.weekday()
@@ -763,31 +765,35 @@ def get_user_data(authorization: str = Header(None)):
     
     # 월요일 오전 8시 평가권 리필 체크
     if profile.get("lastRefillMonday") != recent_monday:
-        profile["goodTickets"] = 2; profile["badTickets"] = 2
-        profile["weeklyTicketsClaimed"] = False; profile["lastRefillMonday"] = recent_monday
-        profile_modified = True
-        
-    # 데이터 수정 사항이 있을 때만 가볍게 DB 업데이트
-    if profile_modified:
-        db["users"].update_one({"_id": email}, {"$set": {"profile": profile, "noti": user_data.get("noti", [])}})
+        refill = {"goodTickets": 2, "badTickets": 2, "weeklyTicketsClaimed": False, "lastRefillMonday": recent_monday}
+        # 이번 주에 아직 리필 안 한 경우에만, 리필할 칸만 바꿉니다
+        db["users"].update_one({"_id": email, "profile.lastRefillMonday": {"$ne": recent_monday}},
+                               {"$set": {f"profile.{k}": v for k, v in refill.items()}})
+        profile.update(refill)
 
-    # 나락 상태 30일 지속 시 시스템 재판 자동 상정 로직 (기존 유지)
+    # 나락 상태 30일 지속 시 시스템 재판 자동 상정
     if profile.get("narackStartTime") and profile.get("narackLastHitEmail"):
         start_time = parse_time_safe(profile["narackStartTime"])
         if start_time and datetime.utcnow() >= start_time + timedelta(days=30):
             last_hit_email = profile["narackLastHitEmail"]
             common_room = db["rooms"].find_one({"members": {"$all": [email, last_hit_email]}})
             if common_room:
-                agenda = {
-                    "id": str(uuid.uuid4()), "creator_email": "system", "target_email": email,
-                    "target_name": profile.get("name", "알 수 없음"), "type": "delist",
-                    "reason": f"[시스템 자동 상정] 최고 주가 대비 -70% 이하의 나락 상태에서 30일 동안 탈출하지 못했습니다. (마지막 타격자: {last_hit_email})",
-                    "agreeVotes": 0, "disagreeVotes": 0, "votedUsers": [], "status": "active",
-                    "created_at": datetime.utcnow().isoformat()
-                }
-                db["rooms"].update_one({"_id": common_room["_id"]}, {"$push": {"agendas": agenda}})
-                profile["narackStartTime"] = None; profile["narackLastHitEmail"] = None
-                db["users"].update_one({"_id": email}, {"$set": {"profile": profile}})
+                # 나락 표시를 먼저 지운 요청만 재판을 엽니다 (동시에 두 번 열리는 것 방지)
+                claim = db["users"].update_one(
+                    {"_id": email, "profile.narackStartTime": profile["narackStartTime"]},
+                    {"$set": {"profile.narackStartTime": None, "profile.narackLastHitEmail": None, "profile.narackLastHitName": None}})
+                if claim.modified_count:
+                    # 🔒 타격자는 이메일이 아니라 이름으로 적어요 (익명이면 '익명(???)')
+                    hitter = profile.get("narackLastHitName") or "알 수 없음"
+                    agenda = {
+                        "id": str(uuid.uuid4()), "creator_email": "system", "target_email": email,
+                        "target_name": profile.get("name", "알 수 없음"), "type": "delist",
+                        "reason": f"[시스템 자동 상정] 최고 주가 대비 -70% 이하의 나락 상태에서 30일 동안 탈출하지 못했습니다. (마지막 타격자: {hitter})",
+                        "agreeVotes": 0, "disagreeVotes": 0, "votedUsers": [], "status": "active",
+                        "created_at": datetime.utcnow().isoformat()
+                    }
+                    db["rooms"].update_one({"_id": common_room["_id"]}, {"$push": {"agendas": agenda}})
+                profile["narackStartTime"] = None; profile["narackLastHitEmail"] = None; profile["narackLastHitName"] = None
 
     # 유저가 참여 중인 클럽 방 정보 가공 (시간 검사 코드가 삭제되어 매우 가벼워짐!)
     my_rooms_cursor = db["rooms"].find({"members": email})
@@ -807,7 +813,7 @@ def get_user_data(authorization: str = Header(None)):
             "room_code": room["_id"], 
             "room_name": room["name"], 
             "members": members_profiles, 
-            "agendas": room.get("agendas", []), 
+            "agendas": [agenda_for_client(a) for a in room.get("agendas", [])],
             "messages": room.get("messages", []), 
             "events": room.get("events", []),
             "current_mission": mission_for_client(room.get("current_mission"), email),
@@ -971,15 +977,14 @@ def claim_reward(data: RewardData, authorization: str = Header(None)):
     else:
         return {"status": "error", "message": "알 수 없는 보상 타입입니다."}
 
-    updated_user = db["users"].find_one({"_id": email})
-    profile = updated_user["profile"]
-
     if data.reward_type in ['attendance', 'double_attendance']:
-        if "priceHistory" not in profile: profile["priceHistory"] = [profile.get("basePrice", 20000)]; profile["timeHistory"] = ["시작"]
-        profile["priceHistory"].append(profile["price"]); profile["timeHistory"].append(time_str)
-        if profile["price"] > profile.get("maxPrice", 20000): profile["maxPrice"] = profile["price"]
-        db["users"].update_one({"_id": email}, {"$set": {"profile.priceHistory": profile["priceHistory"], "profile.timeHistory": profile["timeHistory"], "profile.maxPrice": profile.get("maxPrice", 20000)}})
+        # 그래프 기록·최고가는 필요한 칸만 바꿉니다 (통째로 덮어쓰면 같은 순간의 다른 변경이 사라져요)
+        price = db["users"].find_one({"_id": email}, {"profile.price": 1})["profile"]["price"]
+        record_price(email, price, time_str)
+        db["users"].update_one({"_id": email, "$or": [{"profile.maxPrice": {"$lt": price}}, {"profile.maxPrice": {"$exists": False}}]},
+                               {"$max": {"profile.maxPrice": max(price, 20000)}})
 
+    profile = db["users"].find_one({"_id": email})["profile"]
     return {"status": "success", "message": msg, "profile": hide_anonymous_evaluators(profile)}
 
 def count_eval_missions(data: "EvalData"):
@@ -1064,7 +1069,7 @@ def evaluate_user(data: EvalData, authorization: str = Header(None)):
 
         t_prof = updated_target["profile"]
         if t_prof.get("narackStartTime") and new_price > (max(t_prof.get("maxPrice", 20000), new_price) * 0.3):
-            db["users"].update_one({"_id": data.target_email}, {"$set": {"profile.narackStartTime": None, "profile.narackLastHitEmail": None}})
+            db["users"].update_one({"_id": data.target_email}, {"$set": {"profile.narackStartTime": None, "profile.narackLastHitEmail": None, "profile.narackLastHitName": None}})
 
         count_eval_missions(data)
         return {"status": "success", "message": "호평이 즉시 반영되었습니다."}
@@ -1132,23 +1137,8 @@ def respond_pending_evaluation(data: RespondEvalData, authorization: str = Heade
                                        {"$pull": {"profile.pending_evals": {"id": data.eval_id}}})
         if claim.modified_count == 0: return {"status": "error", "message": "이미 처리된 악평입니다."}
 
-        base_price = profile.get("basePrice", 20000)
-        change_amount = base_price * (target_eval["intensity"] * 0.01)
-        if "priceHistory" not in profile:
-            db["users"].update_one({"_id": email, "profile.priceHistory": {"$exists": False}},
-                                   {"$set": {"profile.priceHistory": [base_price], "profile.timeHistory": ["시작"]}})
-        updated = db["users"].find_one_and_update(
-            {"_id": email},
-            {"$inc": {"profile.price": -change_amount},
-             "$push": {"noti": {"$each": [f"👎 [악평 수락] {target_eval['evaluator_name']}님의 악평(-{target_eval['intensity']}% 적용): {target_eval['reason']}"], "$position": 0}}},
-            return_document=ReturnDocument.AFTER
-        )
-        new_price = updated["profile"]["price"]
-        db["users"].update_one({"_id": email}, {"$push": {"profile.priceHistory": new_price, "profile.timeHistory": kst_now.strftime("%m.%d %H:%M")}})
-
-        max_p = updated["profile"].get("maxPrice", 20000)
-        if new_price <= (max_p * 0.3) and not updated["profile"].get("narackStartTime"):
-            db["users"].update_one({"_id": email}, {"$set": {"profile.narackStartTime": datetime.utcnow().isoformat(), "profile.narackLastHitEmail": target_eval["evaluator_email"]}})
+        apply_bad_eval(email, target_eval, kst_now.strftime("%m.%d %H:%M"),
+                       f"👎 [악평 수락] {target_eval['evaluator_name']}님의 악평(-{target_eval['intensity']}% 적용): {target_eval['reason']}")
         return {"status": "success", "message": "악평을 승인하여 주가 변동이 최종 반영되었습니다."}
 
     elif data.action == "defend":
@@ -1175,10 +1165,7 @@ def respond_pending_evaluation(data: RespondEvalData, authorization: str = Heade
             if profile.get("price", 20000) < 1000: return {"status": "error", "message": "계좌에 1,000p 이상이 있어야 재판을 발의할 수 있습니다."}
             return {"status": "error", "message": "이미 처리된 악평입니다."}
 
-        new_price = claim["profile"]["price"]
-        if "priceHistory" not in claim["profile"]:
-            db["users"].update_one({"_id": email}, {"$set": {"profile.priceHistory": [profile.get("basePrice", 20000)], "profile.timeHistory": ["시작"]}})
-        db["users"].update_one({"_id": email}, {"$push": {"profile.priceHistory": new_price, "profile.timeHistory": kst_now.strftime("%m.%d %H:%M")}})
+        record_price(email, claim["profile"]["price"], kst_now.strftime("%m.%d %H:%M"))
 
         agenda = {
             "id": str(uuid.uuid4()), "creator_email": email, "target_email": email, "target_name": profile.get("name"),
@@ -1196,14 +1183,9 @@ def respond_pending_evaluation(data: RespondEvalData, authorization: str = Heade
 
 @app.get("/api/check-nickname")
 def check_nickname(nickname: str):
-    # 🔥 보안 포인트: 닉네임 길이 제한 (2~8자)
-    if len(nickname) < 2 or len(nickname) > 8:
-        return {"available": False, "message": "닉네임은 2~8자 사이여야 합니다."}
-    
-    # 욕설 필터링 (간단한 예시 목록, 더 추가 가능)
-    bad_words = ["욕설1", "욕설2", "비속어"] 
-    if any(word in nickname for word in bad_words):
-        return {"available": False, "message": "사용할 수 없는 단어가 포함되어 있습니다."}
+    # 🔒 저장할 때와 같은 규칙(2~8자 한글/영문/숫자)으로 검사합니다
+    if not is_valid_nickname(nickname):
+        return {"available": False, "message": "닉네임은 2~8자의 한글/영문/숫자만 가능합니다."}
 
     user = db["users"].find_one({"profile.name": nickname})
     if user: return {"available": False, "message": "이미 사용 중인 닉네임입니다."}
@@ -1219,12 +1201,15 @@ def create_room(data: RoomData, authorization: str = Header(None)):
     if email != data.email.strip().lower(): 
         return {"status": "error", "message": "인증 실패"}
         
+    room_name = data.room_name.strip()
+    if not room_name: return {"status": "error", "message": "클럽 이름을 입력해 주세요."}
+    if db["rooms"].count_documents({"members": email}) >= 20: return {"status": "error", "message": "클럽은 최대 20개까지 가입할 수 있어요."}
     alphabet = string.ascii_letters + string.digits
     code = ''.join(secrets.choice(alphabet) for _ in range(8))
     
     db["rooms"].insert_one({
         "_id": code, 
-        "name": data.room_name, 
+        "name": room_name, 
         "members": [email], 
         "agendas": [], 
         "messages": [], 
@@ -1244,7 +1229,9 @@ def join_room(data: RoomData, authorization: str = Header(None)):
     if not room and code.upper() != code: room = db["rooms"].find_one({"_id": code.upper()})
     if not room: return {"status": "error", "message": "존재하지 않는 코드입니다."}
     code = room["_id"]
-    if email not in room.get("members", []): db["rooms"].update_one({"_id": code}, {"$addToSet": {"members": email}})
+    if email not in room.get("members", []):
+        if db["rooms"].count_documents({"members": email}) >= 20: return {"status": "error", "message": "클럽은 최대 20개까지 가입할 수 있어요."}
+        db["rooms"].update_one({"_id": code}, {"$addToSet": {"members": email}})
     return {"status": "success", "room_code": code}
 
 @app.post("/api/room/leave")
@@ -1254,7 +1241,7 @@ def leave_room(data: RoomData, authorization: str = Header(None)):
     room = db["rooms"].find_one({"_id": data.room_code})
     if not room: return {"status": "error", "message": "방이 존재하지 않습니다."}
     room_members = room.get("members", [])
-    user = db["users"].find_one({"_id": email})
+    user = db["users"].find_one({"_id": email}) or {}
     profile = user.get("profile", {})
     for a in room.get("agendas", []):
         if a.get("status") == "active" and a.get("target_email") == email: return {"status": "error", "message": "도망 금지: 진행 중인 재판이 있어 방을 나갈 수 없습니다."}
@@ -1321,7 +1308,14 @@ def add_room_event(data: EventAddData, authorization: str = Header(None)):
     if not email or email != data.creator_email.strip().lower(): return {"status": "error", "message": "인증 실패"}
     room = db["rooms"].find_one({"_id": data.room_code})
     if not room or email not in room.get("members", []): return {"status": "error", "message": "권한 없음"}
-    event = { "id": str(uuid.uuid4()), "start_date": data.start_date, "end_date": data.end_date, "title": data.title, "creator_email": email, "creator_name": (db["users"].find_one({"_id": email}, {"profile.name": 1}) or {}).get("profile", {}).get("name", "익명") }
+    try:
+        start = datetime.strptime(data.start_date, "%Y-%m-%d"); end = datetime.strptime(data.end_date, "%Y-%m-%d")
+    except ValueError:
+        return {"status": "error", "message": "날짜 형식이 올바르지 않습니다."}
+    if end < start or (end - start).days > 366: return {"status": "error", "message": "날짜 범위가 올바르지 않습니다."}
+    if not data.title.strip(): return {"status": "error", "message": "일정 내용을 입력해 주세요."}
+    if len(room.get("events", [])) >= 300: return {"status": "error", "message": "일정이 너무 많아요. 지난 일정을 지워 주세요."}
+    event = { "id": str(uuid.uuid4()), "start_date": data.start_date, "end_date": data.end_date, "title": data.title.strip(), "creator_email": email, "creator_name": (db["users"].find_one({"_id": email}, {"profile.name": 1}) or {}).get("profile", {}).get("name", "익명") }
     db["rooms"].update_one({"_id": data.room_code}, {"$push": {"events": event}})
     return {"status": "success"}
 
@@ -1331,6 +1325,10 @@ def delete_room_event(data: EventDeleteData, authorization: str = Header(None)):
     if not email or email != data.deleter_email.strip().lower(): return {"status": "error", "message": "인증 실패"}
     room = db["rooms"].find_one({"_id": data.room_code})
     if not room or email not in room.get("members", []): return {"status": "error", "message": "권한 없음"}
+    ev = next((e for e in room.get("events", []) if e.get("id") == data.event_id), None)
+    if not ev: return {"status": "error", "message": "이미 삭제된 일정입니다."}
+    # 🔒 일정은 만든 사람만 지울 수 있어요 (만든 사람 정보가 없는 옛 일정은 클럽원 누구나)
+    if ev.get("creator_email") and ev["creator_email"] != email: return {"status": "error", "message": "일정을 만든 사람만 삭제할 수 있습니다."}
     db["rooms"].update_one({"_id": data.room_code}, {"$pull": {"events": {"id": data.event_id}}})
     return {"status": "success"}
 
@@ -1346,6 +1344,10 @@ def create_agenda(data: AgendaData, authorization: str = Header(None)):
     room = db["rooms"].find_one({"_id": data.room_code})
     if not room or email not in room.get("members", []): return {"status": "error", "message": "클럽 멤버가 아닙니다."}
 
+    if data.target_email == email: return {"status": "error", "message": "자기 자신은 대상으로 정할 수 없습니다."}
+    if data.target_email not in room.get("members", []): return {"status": "error", "message": "이 클럽의 멤버만 대상으로 정할 수 있습니다."}
+    if any(a.get("status") == "active" and a.get("type") == data.agenda_type and a.get("target_email") == data.target_email for a in room.get("agendas", [])):
+        return {"status": "error", "message": "이미 진행 중인 같은 투표가 있습니다."}
     target = db["users"].find_one({"_id": data.target_email})
     target_name = target.get("profile", {}).get("name", "알 수 없음") if target else "알 수 없음"
     profile = user.get("profile", {})
@@ -1393,79 +1395,16 @@ def vote_agenda(data: VoteData, authorization: str = Header(None)):
 
     total_members = len(room.get("members", []))
     required_votes = (total_members // 2) + 1
-    status_msg = "success"; message = "투표 완료"
-    kst_now = datetime.utcnow() + timedelta(hours=9)
+    time_str = (datetime.utcnow() + timedelta(hours=9)).strftime("%m.%d %H:%M")
 
-    def close_agenda(new_status: str) -> bool:
-        """active → 종료 상태로 딱 한 번만 바꿉니다. 바꾼 요청만 판결을 집행합니다."""
-        res = db["rooms"].update_one(
-            {"_id": data.room_code, "agendas": {"$elemMatch": {"id": data.agenda_id, "status": "active"}}},
-            {"$set": {"agendas.$.status": new_status}}
-        )
-        return res.modified_count == 1
-
+    # 안건을 닫는 데 성공한 요청만 판결을 집행합니다 (동시에 두 명이 마지막 표를 넣어도 한 번만)
     if target_agenda["agreeVotes"] >= required_votes:
-        if not close_agenda("resolved"): return {"status": "success", "message": "투표 완료"}
-        target_user = db["users"].find_one({"_id": target_agenda["target_email"]})
-        
-        if target_agenda["type"] == "kick":
-            db["rooms"].update_one({"_id": data.room_code}, {"$pull": {"members": target_agenda["target_email"]}})
-            creator_email = target_agenda.get("creator_email")
-            if creator_email:
-                c_user = db["users"].find_one({"_id": creator_email})
-                if c_user:
-                    c_noti = c_user.get("noti", [])
-                    c_noti.insert(0, f"🚪 [내보내기 가결] {target_agenda['target_name']}님을 내보내는 안건이 통과되었습니다.")
-                    db["users"].update_one({"_id": creator_email}, {"$set": {"noti": c_noti}})
-            
-            if target_user:
-                t_noti = target_user.get("noti", [])
-                t_noti.insert(0, f"🚪 [클럽 퇴장] 다수결에 의해 클럽에서 내보내졌습니다.")
-                db["users"].update_one({"_id": target_agenda["target_email"]}, {"$set": {"noti": t_noti}})
-                
-            message = f"과반수 찬성으로 {target_agenda['target_name']}님이 클럽에서 나갔습니다."
-
-        elif target_user:
-            if target_agenda["type"] == "delist":
-                target_user["profile"]["status"] = "delisted"; target_user["profile"]["price"] = 0
-                message = f"{target_agenda['target_name']}님이 자동/수동 판결에 의해 최종 상장폐지되었습니다."
-            elif target_agenda["type"] == "revival":
-                target_user["profile"]["status"] = "active"; target_user["profile"]["price"] = 10000
-                message = f"{target_agenda['target_name']}님이 기적적으로 회생(재상장) 되었습니다!"
-            elif target_agenda["type"] == "defense":
-                apply_defense_loss(target_agenda, target_user, kst_now)
-                message = f"[재판 패소] 배심원단이 악평을 정당하다고 판결했습니다! {target_agenda['target_name']}님의 주가가 하락합니다."
-
-            db["users"].update_one({"_id": target_agenda["target_email"]}, {"$set": {"profile": target_user["profile"], "noti": target_user.get("noti", [])}})
-        status_msg = "resolved"
-
-    elif target_agenda["disagreeVotes"] >= required_votes:
-        if not close_agenda("rejected"): return {"status": "success", "message": "투표 완료"}
-        status_msg = "resolved"
-        if target_agenda["type"] == "kick":
-            target_user = db["users"].find_one({"_id": target_agenda["target_email"]})
-            if target_user:
-                t_noti = target_user.get("noti", [])
-                t_noti.insert(0, f"🚪 [내보내기 부결] 나를 내보내려던 투표가 부결되었습니다.")
-                db["users"].update_one({"_id": target_agenda["target_email"]}, {"$set": {"noti": t_noti}})
-            message = f"반대표가 많아 내보내기 안건이 기각되었습니다."
-            
-        elif target_agenda["type"] == "defense":
-            message = f"[재판 승소] 배심원단이 기각하여 {target_agenda['target_name']}님이 방어에 성공했습니다! 악평은 무효 소멸됩니다."
-            target_user = db["users"].find_one({"_id": target_agenda["target_email"]})
-            if target_user:
-                t_prof = target_user.get("profile", {})
-                t_prof["price"] = t_prof.get("price", 20000) + 1100
-                if "priceHistory" not in t_prof: t_prof["priceHistory"] = [t_prof.get("basePrice", 20000)]; t_prof["timeHistory"] = ["시작"]
-                t_prof["priceHistory"].append(t_prof["price"])
-                t_prof["timeHistory"].append(kst_now.strftime("%m.%d %H:%M"))
-                t_noti = target_user.get("noti", [])
-                t_noti.insert(0, f"🎉 [재판 승소] 방어에 성공하여 소송 비용 환급 및 승소 위자료를 포함해 총 1,100p를 지급받았습니다!")
-                db["users"].update_one({"_id": target_agenda["target_email"]}, {"$set": {"profile": t_prof, "noti": t_noti}})
-        else:
-            message = f"반대표가 많아 안건이 최종 기각되었습니다."
-
-    return {"status": status_msg, "message": message}
+        if not close_agenda(data.room_code, data.agenda_id, "resolved"): return {"status": "success", "message": "투표 완료"}
+        return {"status": "resolved", "message": execute_verdict(data.room_code, target_agenda, time_str)}
+    if target_agenda["disagreeVotes"] >= required_votes:
+        if not close_agenda(data.room_code, data.agenda_id, "rejected"): return {"status": "success", "message": "투표 완료"}
+        return {"status": "resolved", "message": execute_rejection(target_agenda, time_str)}
+    return {"status": "success", "message": "투표 완료"}
 
 # 상품별로 프로필에서 늘려줄 필드
 ITEM_FIELDS = {
@@ -1897,18 +1836,22 @@ def club_savings(data: SavingsData, authorization: str = Header(None)):
     note = f" (요청한 {data.amount:,}p 중 한도만큼만 넣었어요)" if counted < data.amount else ""
     return {"status": "success", "message": f"🐷 클럽 금고에 {counted:,}p를 넣었어요!{note} 목표를 채우면 월요일에 이자 20%를 붙여 돌려받아요."}
 
+def is_image_bytes(b: bytes) -> bool:
+    return (b.startswith(b"\xff\xd8\xff") or b.startswith(b"\x89PNG\r\n\x1a\n") or b[:6] in (b"GIF87a", b"GIF89a")
+            or (b[:4] == b"RIFF" and b[8:12] == b"WEBP"))
+
 @app.post("/api/upload")
 async def upload_image(image: UploadFile = File(...), authorization: str = Header(None)):
     # 🔒 로그인한 유저만 업로드 가능 (아무나 ImgBB 키를 쓰는 것 방지)
     if not verify_google_token(authorization): raise HTTPException(status_code=401, detail="인증 실패")
-    if not image.content_type or not image.content_type.startswith("image/"): raise HTTPException(status_code=400, detail="이미지 파일만 업로드할 수 있습니다.")
-    MAX_SIZE = 5 * 1024 * 1024 
-    contents = await image.read()
+    MAX_SIZE = 5 * 1024 * 1024
+    contents = await image.read(MAX_SIZE + 1)  # 5MB를 넘는 순간 더 읽지 않아요
     if len(contents) > MAX_SIZE: raise HTTPException(status_code=400, detail="파일 크기는 5MB를 초과할 수 없습니다.")
-    import base64
+    # 🔒 화면이 알려준 파일 종류 대신, 파일 앞부분(서명)을 직접 보고 이미지인지 확인합니다
+    if not is_image_bytes(contents): raise HTTPException(status_code=400, detail="이미지 파일(JPG·PNG·GIF·WEBP)만 업로드할 수 있습니다.")
     img_b64 = base64.b64encode(contents).decode("utf-8")
     api_key = os.getenv("IMGBB_API_KEY")
-    async with httpx.AsyncClient() as client: res = await client.post(f"https://api.imgbb.com/1/upload?key={api_key}", data={"image": img_b64})
+    async with httpx.AsyncClient(timeout=20) as client: res = await client.post(f"https://api.imgbb.com/1/upload?key={api_key}", data={"image": img_b64})
     data = res.json()
     if data.get("success"): return {"url": data["data"]["url"]}
     return {"error": "업로드 실패"}
