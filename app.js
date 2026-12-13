@@ -700,13 +700,14 @@ function renderMeeting() {
             titleColor = '#2e7d32'; titleText = '코인 회생 재상장 건'; 
             titleIcon = `🌱`;
         } else if (a.type === 'defense') { 
-            titleColor = '#f39c12'; titleText = '악평 이의제기 방어 법정'; 
+            titleColor = '#f39c12'; titleText = '악평 이의제기 재판'; 
             titleIcon = `⚖️`;
         } else if (a.type === 'kick') { 
             titleColor = '#8e44ad'; titleText = '클럽 내보내기 투표'; 
             titleIcon = `🚪`;
         }
         
+        const L = VOTE_LABELS[a.type] || VOTE_LABELS.default;
         const targetPerson = a.members.find(f => f.email === a.target_email); 
         const avatarHtml = targetPerson ? getAvatarHtml(targetPerson, 'small') : ''; 
         const hasVoted = a.votedUsers && a.votedUsers.includes(myEmail);
@@ -722,9 +723,9 @@ function renderMeeting() {
                 <div style="position:absolute; left:${requiredPct}%; top:0; height:100%; width:3px; background:#333d4b; z-index:5;"></div>
             </div>
             <div style="display:flex; justify-content:space-between; font-size:11px; font-weight:bold; margin-top:-10px; margin-bottom:15px;">
-                <span style="color:${titleColor};">찬성 ${a.agreeVotes}표</span>
-                <span style="color:#333d4b;">정족수 ${requiredVotes}표</span>
-                <span style="color:#3182f6;">반대 ${a.disagreeVotes}표</span>
+                <span style="color:${titleColor};">${L.agreeShort} ${a.agreeVotes}표</span>
+                <span style="color:#333d4b;">과반 ${requiredVotes}표면 결정</span>
+                <span style="color:#3182f6;">${L.disagreeShort} ${a.disagreeVotes}표</span>
             </div>
         `;
 
@@ -740,11 +741,11 @@ function renderMeeting() {
 
             btnHtml = hasVoted 
                 ? `<button style="width:100%; background:#e5e8eb; color:#8b95a1; border:none; padding:12px; border-radius:10px; font-weight:bold; cursor:not-allowed; display:flex; align-items:center; justify-content:center; gap:4px;" disabled>⚖️ 투표 완료</button>` 
-                : `<button class="btn-vote-disagree" style="flex:1; background:#f2f4f6; color:#3182f6; border:1px solid #d6ebff; font-weight:bold; padding:12px; border-radius:10px; cursor:pointer;" onclick="submitVote('${a.room_code}', '${a.id}', 'disagree')">반대 (기각)</button>
-                   <button class="btn-vote-agree" style="flex:1; background:${titleColor}; color:white; border:none; font-weight:bold; padding:12px; border-radius:10px; cursor:pointer;" onclick="submitVote('${a.room_code}', '${a.id}', 'agree')">찬성 (가결)</button>`;
+                : `<button class="btn-vote-disagree" style="flex:1; background:#f2f4f6; color:#3182f6; border:1px solid #d6ebff; font-weight:bold; padding:12px; border-radius:10px; cursor:pointer;" onclick="submitVote('${a.room_code}', '${a.id}', 'disagree')">${L.disagree}</button>
+                   <button class="btn-vote-agree" style="flex:1; background:${titleColor}; color:white; border:none; font-weight:bold; padding:12px; border-radius:10px; cursor:pointer;" onclick="submitVote('${a.room_code}', '${a.id}', 'agree')">${L.agree}</button>`;
         } else {
             opacityStyle = 'opacity: 0.65; filter: grayscale(20%);'; const isResolved = a.status === 'resolved'; 
-            const stampColor = isResolved ? titleColor : '#3182f6'; const stampText = isResolved ? '가결 확정' : '기각 무효';
+            const stampColor = isResolved ? titleColor : '#3182f6'; const stampText = isResolved ? L.agreeStamp : L.disagreeStamp;
             stampHtml = `<div class="verdict-stamp" style="border-color:${stampColor}; color:${stampColor};">${stampText}</div>`; 
             btnHtml = `<div style="width:100%; text-align:center; padding:10px; font-size:12px; font-weight:bold; color:#8b95a1; background:#f9fafb; border-radius:10px;">종료된 재판/투표 기록입니다.<br><span style="font-size:10px; font-weight:normal;">(마감 24시간 후 자동 삭제됨)</span></div>`;
         }
@@ -764,9 +765,10 @@ function renderMeeting() {
                         <div style="font-size:13px; color:#333d4b; text-align:left;">대상자: <b>${escapeHtml(a.target_name)}</b></div>
                     </div>
                 </div>
-                <div style="background:#f9fafb; padding:12px; border-radius:10px; font-size:14px; color:#4e5968; line-height:1.5; margin-bottom:12px; border:1px dashed #e5e8eb; text-align:left;">
-                    <b>📝 사유:</b><br>${escapeHtml(a.reason)}
-                </div>
+                <div style="background:#f9fafb; padding:12px; border-radius:10px; font-size:14px; color:#4e5968; line-height:1.5; margin-bottom:12px; border:1px dashed #e5e8eb; text-align:left; white-space:pre-line;"><b>📝 사유:</b><br>${escapeHtml(a.reason)}</div>
+                ${a.type === 'defense' && a.rebuttal !== undefined ? `
+                <div style="background:#f0f6ff; padding:12px; border-radius:10px; font-size:14px; color:#333d4b; line-height:1.5; margin-bottom:8px; text-align:left; white-space:pre-line;"><b style="color:#3182f6;">👎 악평 사유</b><br>${escapeHtml(a.eval_reason || '(사유 없음)')}</div>
+                <div style="background:#fff8ec; padding:12px; border-radius:10px; font-size:14px; color:#333d4b; line-height:1.5; margin-bottom:12px; text-align:left; white-space:pre-line;"><b style="color:#e67e22;">🛡️ ${escapeHtml(a.target_name)}님의 반론</b><br>${escapeHtml(a.rebuttal)}</div>` : ''}
                 ${gaugeHtml}
                 <div style="display: flex; gap: 10px;">${btnHtml}</div>
             </div>
@@ -777,6 +779,15 @@ function renderMeeting() {
 }
 
 // 🔥 전체 함수 통째로 교체
+// 안건 종류별 투표 문구 (agree = 안건 통과 쪽, disagree = 안건 기각 쪽)
+const VOTE_LABELS = {
+    defense: { agree: '👎 악평이 맞아요', disagree: '🛡️ 반론이 맞아요', agreeShort: '악평 인정', disagreeShort: '반론 인정', agreeStamp: '악평 인정', disagreeStamp: '반론 인정' },
+    kick:    { agree: '🚪 내보내요', disagree: '🙅 같이 있어요', agreeShort: '내보내기', disagreeShort: '남기기', agreeStamp: '내보내기', disagreeStamp: '남기기' },
+    revival: { agree: '🌱 돌아와요', disagree: '🙅 아직 안 돼요', agreeShort: '재상장', disagreeShort: '보류', agreeStamp: '재상장', disagreeStamp: '보류' },
+    delist:  { agree: '💀 상장폐지', disagree: '🙏 살려줘요', agreeShort: '상장폐지', disagreeShort: '살리기', agreeStamp: '상장폐지', disagreeStamp: '살리기' },
+    default: { agree: '👍 찬성', disagree: '👎 반대', agreeShort: '찬성', disagreeShort: '반대', agreeStamp: '가결', disagreeStamp: '기각' },
+};
+
 function renderProfile() {
     const container = document.getElementById('my-profile-info'); if(!container || !myProfile) return;
     const isDelisted = myProfile.status === 'delisted'; 
@@ -1153,22 +1164,31 @@ function renderNoti() {
     }).join('');
 }
 
-// 🔥 빠져있던 알림 응답(수락/방어) 처리 로직
+// 대기 중인 악평에 응답: 이의제기(반론 + 1,000p) 또는 승인
 window.respondPending = async function(evalId, action) {
-    if (action === 'defend' && !confirm("정식 재판을 개최하시겠습니까?\n소송비용 1,000p가 계좌에서 선차감됩니다.")) return;
+    let rebuttal = '';
+    if (action === 'defend') {
+        const input = prompt("⚖️ 이의제기 재판을 열어요. (소송 비용 1,000p)\n\n클럽 친구들이 '악평 사유'와 '내 반론'을 보고 투표해요.\n반론을 적어주세요 (최대 300자):");
+        if (input === null) return;
+        rebuttal = input.trim();
+        if (!rebuttal) { alert("반론을 적어야 이의제기할 수 있어요."); return; }
+        if (rebuttal.length > 300) { alert("반론은 300자까지 쓸 수 있어요."); return; }
+    } else if (!confirm("이 악평을 받아들일까요? 주가가 바로 떨어져요.")) return;
+
     showLoading();
+    let data;
     try {
         const res = await fetch(`${BACKEND_URL}/api/evaluate/respond`, {
             method: 'POST', headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${localStorage.getItem('fc_id_token')}` },
-            body: JSON.stringify({ email: myEmail, eval_id: evalId, action: action })
+            body: JSON.stringify({ email: myEmail, eval_id: evalId, action: action, rebuttal: rebuttal })
         });
-        const data = await res.json();
-        if (data.status === 'success') {
-            if(action === 'defend') triggerShake();
-            else triggerConfetti();
-            alert(data.message); await forceSync(); switchTab('noti');
-        } else { alert(data.message); }
-    } catch(e) { alert("통신 오류"); } finally { hideLoading(); }
+        data = await res.json();
+    } catch(e) { hideLoading(); alert("통신 오류: 서버에 연결하지 못했어요. 잠시 뒤 다시 시도해 주세요."); return; }
+    hideLoading();
+    if (data.status !== 'success') { alert(data.message || "처리하지 못했어요."); return; }
+    if (action === 'defend') triggerShake();  // 승인은 좋은 일이 아니라서 효과 없음
+    alert(data.message);
+    try { await forceSync(); switchTab('noti'); } catch(e) { console.error(e); }
 };
 
 function enterRoom(code) { currentRoomCode = code; const now = new Date(); calYear = now.getFullYear(); calMonth = now.getMonth(); calSelectedDate = getFormattedDate(now); renderHome(); forceSync(); }
