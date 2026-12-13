@@ -47,7 +47,7 @@ let myEmail = localStorage.getItem('fc_email') || null;
 let myUsername = localStorage.getItem('fc_username') || null;
 let loginIntent = ''; 
 let autoSyncInterval = null; 
-let isSyncing = false; 
+let isSyncing = false; let lastSyncText = ''; let lastSyncRender = 0; 
 let globalMegaphone = "";
 
 // --- 🏅 칭호 (#28 개편, 기본 3 + 25종) ---
@@ -155,7 +155,7 @@ function getYesterdayClosePrice(profile) {
     return yesterdayPrice;
 }
 
-const defaultProfile = { name: "", profileImage: "", emoji: "👨‍💻", price: 20000, basePrice: 20000, maxPrice: 20000, status: 'active', goodTickets: 2, badTickets: 2, lastDailyAttendance: null, weeklyTicketsClaimed: false, lastDailyAdBonus: null, lastAdTicketMonday: null, badges: [], stats: { goodGiven: 0, badGiven: 0, trialCount: 0 }, isVIP: false, nameColor: "#333d4b", priceHistory: [], timeHistory: [], pending_evals: [], defense_count: 0, defense_month: "", roomAliases: {}, shieldCount: 0, anonTickets: 0, profileTheme: 'none', ownedThemes: ['none'] };
+const defaultProfile = { name: "", profileImage: "", emoji: "👨‍💻", price: 20000, basePrice: 20000, maxPrice: 20000, status: 'active', goodTickets: 2, badTickets: 2, lastDailyAttendance: null, weeklyTicketsClaimed: false, lastDailyAdBonus: null, lastAdTicketMonday: null, badges: [], stats: { goodGiven: 0, badGiven: 0, trialCount: 0 }, nameColor: "#333d4b", priceHistory: [], timeHistory: [], pending_evals: [], defense_count: 0, defense_month: "", roomAliases: {}, shieldCount: 0, anonTickets: 0, profileTheme: 'none', ownedThemes: ['none'] };
 let myProfile = null; let myNotifications = []; let myRooms = []; let globalRanking = []; let clubRanking = []; let myClubRanks = []; let rankingTab = 'user'; let currentRoomCode = null; let currentAdRewardType = null; let adInterval = null; let currentSelectedFriend = null; let evalState = { type: null, intensity: null, p1: 0, p2: 0, p3: 0 }; let calYear = new Date().getFullYear(); let calMonth = new Date().getMonth(); let calSelectedDate = getFormattedDate(new Date());
 
 const DEFAULT_AVATARS = [ 'https://api.dicebear.com/7.x/bottts/svg?seed=Felix&backgroundColor=b6e3f4', 'https://api.dicebear.com/7.x/bottts/svg?seed=Aneka&backgroundColor=c0aede', 'https://api.dicebear.com/7.x/bottts/svg?seed=Oliver&backgroundColor=ffd5dc', 'https://api.dicebear.com/7.x/bottts/svg?seed=Sophie&backgroundColor=d1d4f9', 'https://api.dicebear.com/7.x/bottts/svg?seed=Jack&backgroundColor=ffdfbf', 'https://api.dicebear.com/7.x/bottts/svg?seed=Mia&backgroundColor=b6e3f4', 'https://api.dicebear.com/7.x/bottts/svg?seed=Leo&backgroundColor=c0aede', 'https://api.dicebear.com/7.x/bottts/svg?seed=Chloe&backgroundColor=ffd5dc', 'https://api.dicebear.com/7.x/bottts/svg?seed=Sam&backgroundColor=d1d4f9', 'https://api.dicebear.com/7.x/bottts/svg?seed=Zoe&backgroundColor=ffdfbf' ];
@@ -317,14 +317,7 @@ const MISSION_HINTS = {
     club_savings: "아래 🐷 적금 버튼으로 포인트를 넣어요. 1인은 목표의 절반까지, 하루 1,000p까지! 성공하면 넣은 돈 + 이자 20%, 실패해도 원금은 돌려받아요.",
     all_attend_days: "클럽원 80% 이상이 📅 클럽 출석한 날이 1일씩 쌓여요. 보상은 각자 출석한 날 수만큼 나눠요.",
     diverse_eval: "이 클럽에서 평가한 '서로 다른 친구' 수만큼 올라가요. 같은 친구를 여러 번 평가해도 1명이에요.",
-    minigame_play: "클럽 미니게임에 참가하면 하루 1번 올라가요.",
-    // (이전 버전 미션: 이번 주까지만 보일 수 있어요)
-    participate_vote: "주주총회의 재판·투표에 참여하면 1회씩 올라가요.",
-    win_gamble: "🎮 게임하기 → 🎲 홀짝 도박에서 이기면 1회씩 올라가요.",
-    buy_shop_item: "포인트 상점에서 쓴 포인트만큼 올라가요.",
-    daily_attendance: "출석체크와 광고 보상을 받을 때마다 1회씩 올라가요.",
-    use_anon_ticket: "👻 익명 암살권을 써서 악평을 하면 1회씩 올라가요.",
-    open_defense_trial: "받은 악평에 ⚖️ 이의제기 방어 재판을 열면 1회씩 올라가요."
+    minigame_play: "클럽 미니게임에 참가하면 하루 1번 올라가요."
 };
 
 function missionPercent(m) {
@@ -1408,22 +1401,22 @@ async function doDailyAttendance() {
     showLoading();
     try {
         const res = await fetch(`${BACKEND_URL}/api/reward`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${localStorage.getItem('fc_id_token')}` }, body: JSON.stringify({ email: myEmail, reward_type: 'attendance' }) });
-        const data = await res.json(); if(data.status === 'success') { myProfile = data.profile; showToast(data.message); saveData(); renderProfile(); triggerConfetti(); } else { showToast(data.message); }
+        const data = await res.json(); if(data.status === 'success') { myProfile = data.profile; showToast(data.message); updateTicker(); renderProfile(); triggerConfetti(); } else { showToast(data.message); }
     } catch(err) { alert("서버 오류"); } finally { hideLoading(); }
 }
 
 function watchAd(type) {
-    currentAdRewardType = type; if (myProfile.isVIP) { claimAdReward(true); return; }
+    currentAdRewardType = type;
     document.getElementById('ad-modal').style.display = 'flex'; let timeLeft = 3; document.getElementById('ad-timer').textContent = `광고 준비 중... (${timeLeft}초)`;
     const btn = document.getElementById('ad-close-btn'); btn.textContent = "광고를 끝까지 시청해주세요"; btn.style.background = "#e5e8eb"; btn.style.color = "#8b95a1"; btn.disabled = true; btn.onclick = null;
     adInterval = setInterval(() => { timeLeft--; if (timeLeft > 0) { document.getElementById('ad-timer').textContent = `광고 시청 중... (${timeLeft}초)`; } else { clearInterval(adInterval); document.getElementById('ad-timer').textContent = "✅ 시청 완료!"; btn.textContent = "보상 받기 🎁"; btn.style.background = "#3182f6"; btn.style.color = "white"; btn.disabled = false; btn.onclick = () => claimAdReward(false); } }, 1000);
 }
 
-async function claimAdReward(isVipPass = false) { 
+async function claimAdReward() { 
     document.getElementById('ad-modal').style.display = 'none'; showLoading();
     try {
         const res = await fetch(`${BACKEND_URL}/api/reward`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${localStorage.getItem('fc_id_token')}` }, body: JSON.stringify({ email: myEmail, reward_type: currentAdRewardType }) });
-        const data = await res.json(); if(data.status === 'success') { myProfile = data.profile; showToast(isVipPass ? `👑 VIP 프리패스! ${data.message}` : data.message); saveData(); renderProfile(); triggerConfetti(); } else { showToast(data.message); }
+        const data = await res.json(); if(data.status === 'success') { myProfile = data.profile; showToast(data.message); updateTicker(); renderProfile(); triggerConfetti(); } else { showToast(data.message); }
     } catch(err) { alert("서버 오류"); } finally { hideLoading(); }
 }
 
@@ -1431,14 +1424,10 @@ async function claimWeeklyTickets() {
     showLoading();
     try {
         const res = await fetch(`${BACKEND_URL}/api/reward`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${localStorage.getItem('fc_id_token')}` }, body: JSON.stringify({ email: myEmail, reward_type: 'weekly' }) });
-        const data = await res.json(); if(data.status === 'success') { myProfile = data.profile; showToast(data.message); saveData(); renderProfile(); triggerConfetti(); } else { showToast(data.message); }
+        const data = await res.json(); if(data.status === 'success') { myProfile = data.profile; showToast(data.message); updateTicker(); renderProfile(); triggerConfetti(); } else { showToast(data.message); }
     } catch(err) { alert("서버 오류"); } finally { hideLoading(); }
 }
 
-function openVIPModal() { document.getElementById('vip-modal').style.display = 'flex'; if (myProfile.isVIP) { document.getElementById('vip-buy-section').style.display = 'none'; document.getElementById('vip-manage-section').style.display = 'block'; document.getElementById('vip-color-picker').value = myProfile.nameColor || '#333d4b'; } else { document.getElementById('vip-buy-section').style.display = 'block'; document.getElementById('vip-manage-section').style.none; } }
-function closeVIPModal() { document.getElementById('vip-modal').style.display = 'none'; }
-function buyVIP() { myProfile.isVIP = true; myProfile.nameColor = '#d4af37'; saveData(); showToast("💎 VIP 멤버십 가입 완료!"); openVIPModal(); renderProfile(); triggerConfetti(); }
-function applyVIPColor() { const color = document.getElementById('vip-color-picker').value; myProfile.nameColor = color; saveData(); showToast("🎨 색상 변경!"); closeVIPModal(); renderProfile(); }
 
 window.buyShopItem = async function(itemType, cost) {
     if (myProfile.price < cost) { alert("잔고가 부족합니다!"); return; }
@@ -1604,12 +1593,6 @@ async function initializeApp() {
         if (serverData.status === 'unauthenticated' || serverData.isNewUser) { showLoginScreen(); return; } 
         myProfile = serverData.profile; myEmail = localStorage.getItem('fc_email'); myUsername = myProfile.name; myNotifications = serverData.noti || []; myRooms = serverData.my_rooms || []; globalRanking = serverData.global_ranking || []; clubRanking = serverData.club_ranking || []; myClubRanks = serverData.my_club_ranks || []; titleCatalog = serverData.title_catalog || []; globalMegaphone = serverData.megaphone_msg || "";
         const overlay = document.getElementById('login-overlay'); if(overlay) overlay.remove(); finishSetup();
-        // 🔥 전광판 스크롤 속도 최적화 CSS 강제 주입
-        const tickerSpeedStyle = document.createElement('style');
-        tickerSpeedStyle.innerHTML = `
-        marquee { scrollamount: 12 !important; } /* 기본 마퀴 태그 속도업 */
-        .ticker-animation { animation-duration: 8s !important; } /* CSS 애니메이션 속도업 */`;
-        document.head.appendChild(tickerSpeedStyle);
     } catch(err) { console.error(err); alert("서버 연결에 실패했습니다."); } finally { hideLoading(); }
 }
 
@@ -1618,7 +1601,11 @@ async function forceSync() {
     isSyncing = true;
     try {
         const res = await fetch(`${BACKEND_URL}/api/data?t=${new Date().getTime()}`, { headers: { "Authorization": `Bearer ${localStorage.getItem('fc_id_token')}`, "Cache-Control": "no-cache" } });
-        const data = await res.json();
+        const text = await res.text();
+        // 5초마다 받아오지만, 내용이 그대로면 1분에 한 번만 다시 그려요 (남은 시간 표시 갱신용)
+        if (text === lastSyncText && Date.now() - lastSyncRender < 60000) { isSyncing = false; return; }
+        lastSyncText = text; lastSyncRender = Date.now();
+        const data = JSON.parse(text);
         if(data.status === 'unauthenticated' || data.isNewUser) { isSyncing = false; return; }
         myProfile = data.profile; myNotifications = data.noti || []; myRooms = data.my_rooms || []; globalRanking = data.global_ranking || []; clubRanking = data.club_ranking || []; myClubRanks = data.my_club_ranks || []; titleCatalog = data.title_catalog || []; globalMegaphone = data.megaphone_msg || "";
         const activeView = document.querySelector('.view-active');
@@ -1638,7 +1625,6 @@ async function forceSync() {
 function startAutoSync() { if (autoSyncInterval) clearInterval(autoSyncInterval); autoSyncInterval = setInterval(forceSync, 5000); }
 
 function finishSetup() { 
-    if (myProfile && myProfile.isVIP === undefined) { myProfile.isVIP = false; myProfile.nameColor = '#333d4b'; } 
     if (myProfile && !myProfile.roomAliases) myProfile.roomAliases = {}; 
     if (myProfile && myProfile.shieldCount === undefined) myProfile.shieldCount = 0;
     if (myProfile && myProfile.anonTickets === undefined) myProfile.anonTickets = 0;
@@ -1657,13 +1643,14 @@ function finishSetup() {
 
 window.onload = () => { if (!localStorage.getItem('fc_id_token')) { showLoginScreen(); } else { initializeApp(); } };
 
-let myChartInstance = null; 
+let myChartInstance = null; let lastChartKey = ''; 
 function drawPriceChart() {
     const ctx = document.getElementById('priceChart'); if (!ctx || !myProfile || !myProfile.priceHistory) return;
     if (myChartInstance) { myChartInstance.destroy(); }
     const history = myProfile.priceHistory; const labels = (myProfile.timeHistory && myProfile.timeHistory.length === history.length) ? myProfile.timeHistory : history.map(() => '');
     const isUp = history[history.length - 1] >= history[0]; const lineColor = isUp ? '#ff3b30' : '#3182f6'; const bgColor = isUp ? 'rgba(255, 59, 48, 0.1)' : 'rgba(49, 130, 246, 0.1)';
-    myChartInstance = new Chart(ctx, { type: 'line', data: { labels: labels, datasets: [{ label: '내 주가 흐름', data: history, borderColor: lineColor, backgroundColor: bgColor, borderWidth: 3, pointRadius: 0, pointHoverRadius: 6, fill: true, tension: 0.4 }] }, options: { responsive: true, maintainAspectRatio: false, layout: { padding: { bottom: 10 } }, animation: { duration: 1200, easing: 'easeOutQuart' }, plugins: { legend: { display: false } }, scales: { x: { display: true, grid: { display: false }, ticks: { font: { size: 9 }, color: '#8b95a1', maxTicksLimit: 5, maxRotation: 0, callback: function(val, index) { const label = this.getLabelForValue(val); if (label && label.includes(' ')) { return label.split(' ')[0]; } return label; } } }, y: { display: true, position: 'right', grid: { color: '#f2f4f6', drawBorder: false }, ticks: { font: { size: 10, family: 'sans-serif' }, color: '#8b95a1' } } }, interaction: { intersect: false, mode: 'index' } } });
+    const chartKey = JSON.stringify(history); const animate = chartKey !== lastChartKey; lastChartKey = chartKey;  // 같은 그래프면 다시 그릴 때 애니메이션 생략
+    myChartInstance = new Chart(ctx, { type: 'line', data: { labels: labels, datasets: [{ label: '내 주가 흐름', data: history, borderColor: lineColor, backgroundColor: bgColor, borderWidth: 3, pointRadius: 0, pointHoverRadius: 6, fill: true, tension: 0.4 }] }, options: { responsive: true, maintainAspectRatio: false, layout: { padding: { bottom: 10 } }, animation: animate ? { duration: 1200, easing: 'easeOutQuart' } : false, plugins: { legend: { display: false } }, scales: { x: { display: true, grid: { display: false }, ticks: { font: { size: 9 }, color: '#8b95a1', maxTicksLimit: 5, maxRotation: 0, callback: function(val, index) { const label = this.getLabelForValue(val); if (label && label.includes(' ')) { return label.split(' ')[0]; } return label; } } }, y: { display: true, position: 'right', grid: { color: '#f2f4f6', drawBorder: false }, ticks: { font: { size: 10, family: 'sans-serif' }, color: '#8b95a1' } } }, interaction: { intersect: false, mode: 'index' } } });
 }
 
 let friendChartInstance = null; 
