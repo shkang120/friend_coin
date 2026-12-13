@@ -58,114 +58,119 @@ def mission_for_client(mission, my_email: str):
     }
 
 
+def scheduler_tick():
+    """만료된 악평·재판 처리, 재상장 자동 상정, 제비뽑기 마감, 주간 미션 정산을 한 번 실행합니다.
+    (DB 작업이 오래 걸려도 다른 요청이 멈추지 않도록 별도 스레드에서 돌립니다)"""
+    kst_now = datetime.utcnow() + timedelta(hours=9)
+
+    kst_today_str = kst_now.strftime("%Y-%m-%d")
+    sys_data = db["system"].find_one({"_id": "global"}) or {}
+    
+    # 오늘 날짜의 이벤트가 아직 안 뽑혔다면 새로 추첨!
+    if sys_data.get("daily_event_date") != kst_today_str:
+        events = [
+            {"id": "bull", "msg": "🐂 [불장] 오늘 하루 출석체크 보상이 3배(150p)로 폭등합니다!"},
+            {"id": "bear", "msg": "🐻 [베어 마켓] 오늘 하루 악평 피격 시 주가 하락폭이 1.5배 증가합니다!"},
+            {"id": "angel", "msg": "👼 [천사의 날] 오늘 하루 호평 시 주가 상승폭이 1.5배 증가합니다!"},
+            {"id": "none", "msg": "☁️ [평온한 하루] 오늘은 특별한 경제 이벤트가 없습니다."}
+        ]
+        today_event = random.choice(events)
+        db["system"].update_one(
+            {"_id": "global"},
+            {"$set": {
+                "daily_event_date": kst_today_str,
+                "daily_event_id": today_event["id"],
+                "daily_event_msg": today_event["msg"]
+            }},
+            upsert=True
+        )
+    
+    # 1. 만료된 악평(pending_evals) 검사 및 강제 수락
+    #    대기열에서 먼저 꺼낸($pull) 경우에만 반영해서, 같은 순간 '승인'을 눌러도 두 번 깎이지 않아요.
+    time_str = kst_now.strftime("%m.%d %H:%M")
+    cut_24h = (datetime.utcnow() - timedelta(hours=24)).isoformat()
+    for user in db["users"].find({"profile.pending_evals": {"$elemMatch": {"timestamp": {"$lt": cut_24h}}}}, {"profile.pending_evals": 1}):
+        email = user["_id"]
+        for e in user.get("profile", {}).get("pending_evals", []):
+            if e.get("timestamp", "") >= cut_24h: continue
+            claim = db["users"].update_one({"_id": email, "profile.pending_evals.id": e["id"]},
+                                           {"$pull": {"profile.pending_evals": {"id": e["id"]}}})
+            if claim.modified_count == 0: continue
+            apply_bad_eval(email, e, time_str, f"⏳ [자동 수락] 24시간 무응답으로 {e['evaluator_name']}님의 악평 강제 승인 (-{e['intensity']}% 적용)")
+            send_push_notification(email, "⏳ 악평 자동 수락", "24시간이 경과하여 악평이 자동 반영되었습니다.")
+
+    # 2. 만료된 재판(agendas) 검사 및 강제 종결
+    #    24시간 지난 진행 중 재판은 가결 처리(안건을 닫는 데 성공한 경우에만 집행), 48시간 지난 기록은 삭제
+    cut_48h = (datetime.utcnow() - timedelta(hours=48)).isoformat()
+    for room in db["rooms"].find({"agendas": {"$elemMatch": {"status": "active", "created_at": {"$lt": cut_24h}}}}, {"agendas": 1}):
+        for a in room.get("agendas", []):
+            if a.get("status") != "active" or a.get("created_at", "") >= cut_24h: continue
+            if close_agenda(room["_id"], a["id"], "resolved"):
+                execute_verdict(room["_id"], a, time_str, auto=True)
+    db["rooms"].update_many({"agendas.created_at": {"$lt": cut_48h}}, {"$pull": {"agendas": {"created_at": {"$lt": cut_48h}}}})
+
+    # 🌱 상장폐지 7일이 지난 사람은 재상장 투표를 자동으로 열어요
+    open_due_revivals(datetime.utcnow())
+
+    # 🎟️ 24시간 지난 제비뽑기는 남은 제비를 자동으로 나눠주고 마감합니다
+    expire_before = (datetime.utcnow() - timedelta(hours=MINIGAME_DRAW_HOURS)).isoformat()
+    for room in db["rooms"].find({"minigames": {"$elemMatch": {"type": "draw", "status": "open", "created_at": {"$lt": expire_before}}}}, {"minigames": 1}):
+        for g in room.get("minigames", []):
+            if g.get("type") == "draw" and g.get("status") == "open" and g.get("created_at", "") < expire_before:
+                finish_draw(room["_id"], g, auto=True)
+
+    # 🔥 3. 주간 클럽 미션 정산 및 신규 할당
+    #    '오늘이 월요일인가'가 아니라 '이번 주 월요일 08시가 지났는데 아직 갱신 안 했나'로 검사합니다.
+    #    (무료 서버가 월요일 내내 잠들어 있어도, 그 주에 처음 깨어났을 때 갱신·정산됩니다)
+    current_monday_str = mission_week_monday(kst_now)
+    
+    # 이번 주 월요일에 이미 미션 갱신을 완료했는지 확인 (중복 방지)
+    if sys_data.get("last_mission_reset_date") != current_monday_str:
+        
+        for room in db["rooms"].find():
+            members = room.get("members", [])
+
+            # [A] 지난주 미션 정산 + 클럽 랭킹 점수 누적
+            #     (주중에 인원이 1명으로 줄어도 적금 원금은 돌려줘야 하므로, 인원 검사보다 먼저 정산합니다)
+            current_mission = room.get("current_mission")
+            if current_mission:
+                settle_mission(room, current_mission, kst_now)
+
+            if len(members) < 2:
+                if current_mission: db["rooms"].update_one({"_id": room["_id"]}, {"$unset": {"current_mission": ""}})
+                continue  # 1인 클럽은 미션에서 완전히 제외합니다.
+
+            # [B] 신규 미션 무작위 할당 로직 (지난주와 같은 미션은 연속으로 나오지 않게)
+            new_m = pick_next_mission(current_mission.get("type") if current_mission else None)
+            target_score = mission_target(new_m, len(members))
+            mission_doc = {
+                "type": new_m["type"],
+                "name": new_m["name"],
+                "description": new_m["description"],
+                "unit": new_m.get("unit", "회"),
+                "target_score": target_score,
+                "total_score": 0,
+                "reward_points": int(new_m["reward_points"] * len(members)),
+                "reward_tickets": int(new_m["reward_tickets"] * len(members)),
+                "contributions": {m: 0 for m in members},
+                "week_start": current_monday_str,
+                "rev": 0,
+            }
+            db["rooms"].update_one({"_id": room["_id"]}, {"$set": {"current_mission": mission_doc}})
+
+            # 신규 미션 시작 시스템 채팅
+            goal_text = f"{target_score:,}{mission_doc['unit']}"
+            db["rooms"].update_one({"_id": room["_id"]}, {"$push": {"messages": {"$each": [{"sender_email": "system", "sender_name": "시스템", "message": f"🔔 이번 주 주간 미션: [{new_m['name']}]\n목표: 클럽 합계 {goal_text}\n내용: {new_m['description']}", "is_megaphone": False, "timestamp": datetime.utcnow().isoformat()}], "$slice": -MAX_ROOM_MESSAGES}}})
+
+        # 모든 방의 처리가 끝나면 글로벌 플래그 업데이트
+        db["system"].update_one({"_id": "global"}, {"$set": {"last_mission_reset_date": current_monday_str}}, upsert=True)
+
+
 async def run_background_scheduler():
-    """10분마다 만료된 악평과 재판을 검사하고 강제 집행하는 봇"""
+    """10분마다 scheduler_tick을 별도 스레드에서 실행하는 봇"""
     while True:
         try:
-            kst_now = datetime.utcnow() + timedelta(hours=9)
-
-            kst_today_str = kst_now.strftime("%Y-%m-%d")
-            sys_data = db["system"].find_one({"_id": "global"}) or {}
-            
-            # 오늘 날짜의 이벤트가 아직 안 뽑혔다면 새로 추첨!
-            if sys_data.get("daily_event_date") != kst_today_str:
-                events = [
-                    {"id": "bull", "msg": "🐂 [불장] 오늘 하루 출석체크 보상이 3배(150p)로 폭등합니다!"},
-                    {"id": "bear", "msg": "🐻 [베어 마켓] 오늘 하루 악평 피격 시 주가 하락폭이 1.5배 증가합니다!"},
-                    {"id": "angel", "msg": "👼 [천사의 날] 오늘 하루 호평 시 주가 상승폭이 1.5배 증가합니다!"},
-                    {"id": "none", "msg": "☁️ [평온한 하루] 오늘은 특별한 경제 이벤트가 없습니다."}
-                ]
-                today_event = random.choice(events)
-                db["system"].update_one(
-                    {"_id": "global"},
-                    {"$set": {
-                        "daily_event_date": kst_today_str,
-                        "daily_event_id": today_event["id"],
-                        "daily_event_msg": today_event["msg"]
-                    }},
-                    upsert=True
-                )
-            
-            # 1. 만료된 악평(pending_evals) 검사 및 강제 수락
-            #    대기열에서 먼저 꺼낸($pull) 경우에만 반영해서, 같은 순간 '승인'을 눌러도 두 번 깎이지 않아요.
-            time_str = kst_now.strftime("%m.%d %H:%M")
-            cut_24h = (datetime.utcnow() - timedelta(hours=24)).isoformat()
-            for user in db["users"].find({"profile.pending_evals": {"$elemMatch": {"timestamp": {"$lt": cut_24h}}}}, {"profile.pending_evals": 1}):
-                email = user["_id"]
-                for e in user.get("profile", {}).get("pending_evals", []):
-                    if e.get("timestamp", "") >= cut_24h: continue
-                    claim = db["users"].update_one({"_id": email, "profile.pending_evals.id": e["id"]},
-                                                   {"$pull": {"profile.pending_evals": {"id": e["id"]}}})
-                    if claim.modified_count == 0: continue
-                    apply_bad_eval(email, e, time_str, f"⏳ [자동 수락] 24시간 무응답으로 {e['evaluator_name']}님의 악평 강제 승인 (-{e['intensity']}% 적용)")
-                    send_push_notification(email, "⏳ 악평 자동 수락", "24시간이 경과하여 악평이 자동 반영되었습니다.")
-
-            # 2. 만료된 재판(agendas) 검사 및 강제 종결
-            #    24시간 지난 진행 중 재판은 가결 처리(안건을 닫는 데 성공한 경우에만 집행), 48시간 지난 기록은 삭제
-            cut_48h = (datetime.utcnow() - timedelta(hours=48)).isoformat()
-            for room in db["rooms"].find({"agendas": {"$elemMatch": {"status": "active", "created_at": {"$lt": cut_24h}}}}, {"agendas": 1}):
-                for a in room.get("agendas", []):
-                    if a.get("status") != "active" or a.get("created_at", "") >= cut_24h: continue
-                    if close_agenda(room["_id"], a["id"], "resolved"):
-                        execute_verdict(room["_id"], a, time_str, auto=True)
-            db["rooms"].update_many({"agendas.created_at": {"$lt": cut_48h}}, {"$pull": {"agendas": {"created_at": {"$lt": cut_48h}}}})
-
-            # 🌱 상장폐지 7일이 지난 사람은 재상장 투표를 자동으로 열어요
-            open_due_revivals(datetime.utcnow())
-
-            # 🎟️ 24시간 지난 제비뽑기는 남은 제비를 자동으로 나눠주고 마감합니다
-            expire_before = (datetime.utcnow() - timedelta(hours=MINIGAME_DRAW_HOURS)).isoformat()
-            for room in db["rooms"].find({"minigames": {"$elemMatch": {"type": "draw", "status": "open", "created_at": {"$lt": expire_before}}}}, {"minigames": 1}):
-                for g in room.get("minigames", []):
-                    if g.get("type") == "draw" and g.get("status") == "open" and g.get("created_at", "") < expire_before:
-                        finish_draw(room["_id"], g, auto=True)
-
-            # 🔥 3. 주간 클럽 미션 정산 및 신규 할당
-            #    '오늘이 월요일인가'가 아니라 '이번 주 월요일 08시가 지났는데 아직 갱신 안 했나'로 검사합니다.
-            #    (무료 서버가 월요일 내내 잠들어 있어도, 그 주에 처음 깨어났을 때 갱신·정산됩니다)
-            current_monday_str = mission_week_monday(kst_now)
-            
-            # 이번 주 월요일에 이미 미션 갱신을 완료했는지 확인 (중복 방지)
-            if sys_data.get("last_mission_reset_date") != current_monday_str:
-                
-                for room in db["rooms"].find():
-                    members = room.get("members", [])
-
-                    # [A] 지난주 미션 정산 + 클럽 랭킹 점수 누적
-                    #     (주중에 인원이 1명으로 줄어도 적금 원금은 돌려줘야 하므로, 인원 검사보다 먼저 정산합니다)
-                    current_mission = room.get("current_mission")
-                    if current_mission:
-                        settle_mission(room, current_mission, kst_now)
-
-                    if len(members) < 2:
-                        if current_mission: db["rooms"].update_one({"_id": room["_id"]}, {"$unset": {"current_mission": ""}})
-                        continue  # 1인 클럽은 미션에서 완전히 제외합니다.
-
-                    # [B] 신규 미션 무작위 할당 로직 (지난주와 같은 미션은 연속으로 나오지 않게)
-                    new_m = pick_next_mission(current_mission.get("type") if current_mission else None)
-                    target_score = mission_target(new_m, len(members))
-                    mission_doc = {
-                        "type": new_m["type"],
-                        "name": new_m["name"],
-                        "description": new_m["description"],
-                        "unit": new_m.get("unit", "회"),
-                        "target_score": target_score,
-                        "total_score": 0,
-                        "reward_points": int(new_m["reward_points"] * len(members)),
-                        "reward_tickets": int(new_m["reward_tickets"] * len(members)),
-                        "contributions": {m: 0 for m in members},
-                        "week_start": current_monday_str,
-                        "rev": 0,
-                    }
-                    db["rooms"].update_one({"_id": room["_id"]}, {"$set": {"current_mission": mission_doc}})
-
-                    # 신규 미션 시작 시스템 채팅
-                    goal_text = f"{target_score:,}{mission_doc['unit']}"
-                    db["rooms"].update_one({"_id": room["_id"]}, {"$push": {"messages": {"$each": [{"sender_email": "system", "sender_name": "시스템", "message": f"🔔 이번 주 주간 미션: [{new_m['name']}]\n목표: 클럽 합계 {goal_text}\n내용: {new_m['description']}", "is_megaphone": False, "timestamp": datetime.utcnow().isoformat()}], "$slice": -MAX_ROOM_MESSAGES}}})
-
-                # 모든 방의 처리가 끝나면 글로벌 플래그 업데이트
-                db["system"].update_one({"_id": "global"}, {"$set": {"last_mission_reset_date": current_monday_str}}, upsert=True)
-
+            await asyncio.to_thread(scheduler_tick)
         except asyncio.CancelledError:
             break
         except Exception as e:
@@ -354,12 +359,6 @@ class RoomData(BaseModel):
     room_name: str = Field("", max_length=30)
     room_code: str = ""
 
-class ChatData(BaseModel):
-    room_code: str
-    sender_email: str
-    sender_name: str
-    message: str = Field(..., max_length=1000)
-
 class AgendaData(BaseModel):
     room_code: str
     creator_email: str
@@ -394,16 +393,6 @@ class EventDeleteData(BaseModel):
     room_code: str
     event_id: str
     deleter_email: str
-
-class ShopData(BaseModel):
-    email: str
-    item_type: str
-    extra_data: str = ""
-
-class CashShopData(BaseModel):
-    email: str
-    item_type: str
-    extra_data: str = ""
 
 class GambleData(BaseModel):
     room_code: str
@@ -468,6 +457,7 @@ def parse_time_safe(time_str):
         return None
 
 MAX_ROOM_MESSAGES = 300  # 방마다 최근 채팅 300개만 보관
+CHAT_SEND_LIMIT = 100    # 화면에는 최근 100개만 보냄
 
 # 🔒 [보안 헬퍼] 사용자가 보낸 값이 화면에 그대로 찍혀도 안전한지 검사합니다.
 HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
@@ -692,11 +682,7 @@ def _add_score(mission: dict, user_email: str, amount) -> int:
 def update_mission_progress(user_email: str, mission_type: str, amount: int = 1, room_code: str = None, unique_key: str = None) -> int:
     """room_code 클럽의 미션 점수를 올리고, 실제로 반영한 양을 돌려줍니다.
     unique_key를 주면 같은 사람이 같은 key로는 한 번만 셉니다. (예: 골고루 평가 = 평가한 친구, 미니게임 = 날짜)"""
-    if not room_code:
-        # (이전 버전 호환) 클럽을 모르는 옛 미션은 소속된 모든 클럽에 올립니다. 옛 미션이 끝나면 쓰이지 않습니다.
-        for room in db["rooms"].find({"members": user_email, "current_mission.type": mission_type}, {"_id": 1}):
-            update_mission_progress(user_email, mission_type, amount, room["_id"])
-        return 0
+    if not room_code: return 0
 
     def change(mission):
         if unique_key is not None:
@@ -757,7 +743,7 @@ def settle_mission(room: dict, mission: dict, kst_now: datetime):
     def pay(email, points, tickets, text):
         inc = {"profile.price": points}
         if tickets: inc.update({"profile.goodTickets": tickets, "profile.badTickets": tickets})
-        db["users"].update_one({"_id": email}, {"$inc": inc, "$push": {"noti": {"$each": [text], "$position": 0}}})
+        db["users"].update_one({"_id": email}, {"$inc": inc, "$push": {"noti": noti_each(text)}})
 
     # 칭호 기록: 이 클럽에서 7일 개근한 사람, 미션 성공 시 기여 1등
     add_stat([e for e in room.get("members", []) if all(e in attendance.get(d, []) for d in week_days)], "perfectWeeks")
@@ -853,13 +839,17 @@ def get_user_data(authorization: str = Header(None)):
     my_rooms = []
     
     club_today = club_day_key(datetime.utcnow() + timedelta(hours=9))
-    for room in my_rooms_cursor:
+    rooms_list = list(my_rooms_cursor)
+    # 모든 클럽의 멤버 프로필을 DB에 한 번만 물어봐요 (멤버 수만큼 따로 묻지 않게)
+    all_member_emails = {m for room in rooms_list for m in room.get("members", [])}
+    member_profiles = {u["_id"]: u["profile"] for u in db["users"].find({"_id": {"$in": list(all_member_emails)}},
+                                                                       {f"profile.{k}": 1 for k in PUBLIC_PROFILE_FIELDS}) if "profile" in u}
+    for room in rooms_list:
         today_attended = room.get("attendance", {}).get(club_today, [])
         members_profiles = []
         for member_email in room["members"]:
-            m_data = db["users"].find_one({"_id": member_email})
-            if m_data and "profile" in m_data:
-                prof = public_profile(m_data["profile"])
+            if member_email in member_profiles:
+                prof = public_profile(member_profiles[member_email])
                 prof["email"] = member_email
                 members_profiles.append(prof)
         my_rooms.append({ 
@@ -867,7 +857,7 @@ def get_user_data(authorization: str = Header(None)):
             "room_name": room["name"], 
             "members": members_profiles, 
             "agendas": [agenda_for_client(a) for a in room.get("agendas", [])],
-            "messages": room.get("messages", []), 
+            "messages": room.get("messages", [])[-CHAT_SEND_LIMIT:],  # 화면에는 최근 100개만
             "events": room.get("events", []),
             "current_mission": mission_for_client(room.get("current_mission"), email),
             "attendance_today": today_attended,
@@ -878,9 +868,9 @@ def get_user_data(authorization: str = Header(None)):
         })
 
     # 전국구 통합 랭킹 Top 10 가공
-    all_users = list(db["users"].find({}, {"profile": 1}))
-    sorted_users = sorted(all_users, key=lambda x: x.get("profile", {}).get("price", 0), reverse=True)[:10]
-    global_ranking = [public_profile(u.get("profile")) for u in sorted_users if "profile" in u]
+    # 전체 유저를 다 가져와 정렬하지 않고, DB가 정렬해서 10명만 보내줘요
+    top_users = db["users"].find({"profile": {"$exists": True}}, {f"profile.{k}": 1 for k in PUBLIC_PROFILE_FIELDS}).sort("profile.price", -1).limit(10)
+    global_ranking = [public_profile(u.get("profile")) for u in top_users]
 
     # 🏆 클럽 랭킹 Top 10 (누적 미션 점수) + 내 클럽 순위
     # 🔒 방 코드는 '입장 코드'라서 남의 클럽 코드는 내려주지 않습니다. (내 클럽인지만 표시)
@@ -996,7 +986,6 @@ def claim_reward(data: RewardData, authorization: str = Header(None)):
         )
         if result.modified_count == 0: return {"status": "error", "message": "이미 완료하셨습니다!"}
         msg = f"📅 일일 출석 완료! (+{reward_amount}p)"
-        update_mission_progress(email, "daily_attendance", 1)
         
     elif data.reward_type == 'double_attendance':
         reward_amount = 150 if event_id == "bull" else 50
@@ -1006,7 +995,6 @@ def claim_reward(data: RewardData, authorization: str = Header(None)):
         )
         if result.modified_count == 0: return {"status": "error", "message": "이미 보상을 받았거나 출석을 먼저 해야 합니다."}
         msg = f"🎬 {reward_amount}p가 추가 상승했습니다."
-        update_mission_progress(email, "daily_attendance", 1)  # 광고 보상도 '개미들의 성실함'에 집계
 
     elif data.reward_type == 'extra_ticket':
         days_since_monday = kst_now.weekday()
@@ -1018,7 +1006,6 @@ def claim_reward(data: RewardData, authorization: str = Header(None)):
         )
         if result.modified_count == 0: return {"status": "error", "message": "이번 주 광고 보상을 이미 받으셨습니다."}
         msg = "🎬 이번 주 추가 평가권 각 +1장 획득!"
-        update_mission_progress(email, "daily_attendance", 1)  # 광고 보상도 '개미들의 성실함'에 집계
 
     elif data.reward_type == 'weekly':
         result = db["users"].update_one(
@@ -1109,15 +1096,12 @@ def evaluate_user(data: EvalData, authorization: str = Header(None)):
         updated_target = db["users"].find_one_and_update(
             {"_id": data.target_email},
             {"$inc": {"profile.price": change_amount},
-             "$push": {"noti": {"$each": [f"👍 [호평] {evaluator_name}님의 평가 (+{actual_pct}%): {data.reason}"], "$position": 0}}},
+             "$push": {"noti": noti_each(f"👍 [호평] {evaluator_name}님의 평가 (+{actual_pct}%): {data.reason}")}},
             return_document=ReturnDocument.AFTER
         )
         new_price = updated_target["profile"]["price"]
-        db["users"].update_one(
-            {"_id": data.target_email},
-            {"$push": {"profile.priceHistory": new_price, "profile.timeHistory": kst_now.strftime("%m.%d %H:%M")},
-             "$max": {"profile.maxPrice": new_price}}
-        )
+        record_price(data.target_email, new_price, kst_now.strftime("%m.%d %H:%M"))
+        db["users"].update_one({"_id": data.target_email}, {"$max": {"profile.maxPrice": new_price}})
         send_push_notification(data.target_email, "👍 호평 도착!", f"{evaluator_name}님이 주가를 올려주셨습니다!")
 
         t_prof = updated_target["profile"]
@@ -1138,7 +1122,6 @@ def evaluate_user(data: EvalData, authorization: str = Header(None)):
                 db["users"].update_one({"_id": data.evaluator_email}, {"$inc": {"profile.anonTickets": 1}})
             return {"status": "error", "message": "악평권이 부족합니다!"}
         if anon_used:
-            update_mission_progress(email, "use_anon_ticket", 1)
             add_stat(data.evaluator_email, "anonUsed")
 
         # 🔥 무지개 반사(실드) 원자적 차감 → 성공하면 악평 무효
@@ -1149,9 +1132,9 @@ def evaluate_user(data: EvalData, authorization: str = Header(None)):
         if shield_update.modified_count > 0:
             add_stat(data.target_email, "shieldBlocks")
             remaining = db["users"].find_one({"_id": data.target_email}, {"profile.shieldCount": 1})["profile"].get("shieldCount", 0)
-            db["users"].update_one({"_id": data.target_email}, {"$push": {"noti": {"$each": [f"🛡️ [무지개 반사 방어 성공!] {evaluator_name}님이 나에게 악평(-{data.intensity}%)을 날렸지만, 방어권이 자동 사용되어 완벽하게 튕겨냈습니다! (남은 방어권: {remaining}개)"], "$position": 0}}})
+            push_noti(data.target_email, f"🛡️ [무지개 반사 방어 성공!] {evaluator_name}님이 나에게 악평(-{data.intensity}%)을 날렸지만, 방어권이 자동 사용되어 완벽하게 튕겨냈습니다! (남은 방어권: {remaining}개)")
             send_push_notification(data.target_email, "🛡️ 무지개 반사 발동!", f"{evaluator_name}님의 악평을 방어했습니다!")
-            db["users"].update_one({"_id": data.evaluator_email}, {"$push": {"noti": {"$each": [f"💥 [공격 실패] {target['profile']['name']}님이 '무지개 반사'를 사용하여 악평이 무효화되었습니다!"], "$position": 0}}})
+            push_noti(data.evaluator_email, f"💥 [공격 실패] {target['profile']['name']}님이 '무지개 반사'를 사용하여 악평이 무효화되었습니다!")
             count_eval_missions(data)
             return {"status": "success", "message": f"앗! 상대방이 '무지개 반사'를 사용하여 악평이 튕겨나갔습니다!"}
 
@@ -1229,7 +1212,6 @@ def respond_pending_evaluation(data: RespondEvalData, authorization: str = Heade
             "created_at": datetime.utcnow().isoformat() 
         }
         db["rooms"].update_one({"_id": target_room["_id"]}, {"$push": {"agendas": agenda}})
-        update_mission_progress(email, "open_defense_trial", 1)
         return {"status": "success", "message": f"⚖️ 법정에 탄핵 상정! (소송 비용 1,000p 차감 / 남은 기회: {3 - claim['profile']['defense_count']}회)"}
 
     return {"status": "error", "message": "알 수 없는 요청입니다."}
@@ -1449,7 +1431,6 @@ def vote_agenda(data: VoteData, authorization: str = Header(None)):
         if not a: return {"status": "error", "message": "안건을 찾을 수 없습니다."}
         if email in a.get("votedUsers", []): return {"status": "error", "message": "이미 투표하셨습니다."}
         return {"status": "error", "message": "이미 종료된 안건입니다."}
-    update_mission_progress(email, "participate_vote", 1)
 
     room = db["rooms"].find_one({"_id": data.room_code})
     target_agenda = next((x for x in room.get("agendas", []) if x.get("id") == data.agenda_id), None)
@@ -1519,7 +1500,6 @@ def buy_shop_item(data: dict, authorization: str = Header(None)):
     else:
         message = f"{ITEM_FIELDS[item_type][1]}을(를) 획득했습니다!"
 
-    update_mission_progress(email, "buy_shop_item", cost)  # 포인트 상점에서 쓴 금액만큼
     return {"status": "success", "message": message, "profile": hide_anonymous_evaluators(profile)}
 
 # 🔒 실제 결제 검증이 아직 없어서, 켜두면 누구나 API로 유료 아이템을 무한히 받을 수 있습니다.
@@ -1595,7 +1575,6 @@ def room_gamble(data: GambleData, authorization: str = Header(None)):
     if win:
         chat_msg = f"🎲 [도박장] {profile.get('name')}님이 '{data.guess}'에 배팅! ➔ 주사위 {dice} ({result_str}) ➔ 💰 500p 획득!"
         msg = f"🎲 주사위 {dice} ({result_str})! 승리! 💰 500p를 획득하셨습니다!"
-        update_mission_progress(email, "win_gamble", 1)  # (이전 버전 미션 호환)
     else:
         chat_msg = f"🎲 [도박장] {profile.get('name')}님이 '{data.guess}'에 배팅! ➔ 주사위 {dice} ({result_str}) ➔ 💸 500p 증발..."
         msg = f"🎲 주사위 {dice} ({result_str})... 도박 실패. 💸 500p를 잃으셨습니다."
@@ -1605,7 +1584,7 @@ def room_gamble(data: GambleData, authorization: str = Header(None)):
 
     if "priceHistory" not in profile:
         db["users"].update_one({"_id": email}, {"$set": {"profile.priceHistory": [profile.get("basePrice", 20000)], "profile.timeHistory": ["시작"]}})
-    db["users"].update_one({"_id": email}, {"$push": {"profile.priceHistory": profile["price"], "profile.timeHistory": time_str}})
+    record_price(email, profile["price"], time_str)
     db["rooms"].update_one({"_id": data.room_code}, {"$push": {"messages": {"$each": [{"sender_email": "system", "sender_name": "시스템", "message": chat_msg, "timestamp": datetime.utcnow().isoformat()}], "$slice": -MAX_ROOM_MESSAGES}}})
 
     return {"status": "success", "message": msg}
@@ -1847,9 +1826,8 @@ def give_club_attend_reward(email: str, day: str) -> int:
     # 주가 그래프에도 남깁니다 (기본 출석과 같은 방식)
     profile = user["profile"]
     time_str = (datetime.utcnow() + timedelta(hours=9)).strftime("%m.%d %H:%M")
-    update = {"$push": {"profile.priceHistory": profile["price"], "profile.timeHistory": time_str}}
-    if profile["price"] > profile.get("maxPrice", 20000): update["$set"] = {"profile.maxPrice": profile["price"]}
-    if "priceHistory" in profile: db["users"].update_one({"_id": email}, update)
+    if "priceHistory" in profile: record_price(email, profile["price"], time_str)
+    if profile["price"] > profile.get("maxPrice", 20000): db["users"].update_one({"_id": email}, {"$max": {"profile.maxPrice": profile["price"]}})
     return CLUB_ATTEND_REWARD
 
 @app.post("/api/room/savings")
