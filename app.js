@@ -779,6 +779,24 @@ function renderMeeting() {
 }
 
 // 🔥 전체 함수 통째로 교체
+// 역대 최고·최저 주가 (최저가는 서버가 그래프 기록까지 포함해 계산)
+function priceRangeHtml(p) {
+    const hist = (p.priceHistory || []).filter(v => typeof v === 'number');
+    const max = Math.max(p.maxPrice || 20000, p.price);
+    const min = Math.min(p.minPrice !== undefined && p.minPrice !== null ? p.minPrice : p.price, p.price, ...hist);
+    const box = (label, v, color) => `<div style="flex:1; background:#f9fafb; border-radius:12px; padding:10px;"><div style="font-size:11px; color:#8b95a1;">${label}</div><div style="font-size:15px; font-weight:bold; color:${color};">${Math.floor(v).toLocaleString()} p</div></div>`;
+    return `<div style="display:flex; gap:10px; margin-bottom:12px;">${box('📈 역대 최고 주가', max, '#ff3b30')}${box('📉 역대 최저 주가', min, '#3182f6')}</div>`;
+}
+
+// 나락 상태 안내 (최고가의 30% 이하, 30일 지나면 상장폐지 투표)
+function narackBannerHtml(p) {
+    if (!p.narackStartTime || p.status === 'delisted') return '';
+    const start = new Date(p.narackStartTime.endsWith('Z') ? p.narackStartTime : p.narackStartTime + 'Z').getTime();
+    const daysLeft = Math.max(0, Math.ceil((start + 30 * 86400000 - Date.now()) / 86400000));
+    const line = Math.floor((p.maxPrice || 20000) * 0.3);
+    return `<div style="background:#fff0f0; color:#c62828; border-radius:12px; padding:12px; font-size:13px; font-weight:bold; margin-bottom:12px; line-height:1.5;">📉 나락 상태예요! 상장폐지 투표까지 ${daysLeft}일<div style="font-weight:normal; font-size:12px; margin-top:4px;">주가를 ${(line + 1).toLocaleString()}p 이상(최고가의 30% 초과)으로 올리면 벗어나요.${p.narackLastHitName ? ` 마지막 타격자: ${escapeHtml(p.narackLastHitName)}` : ''}</div></div>`;
+}
+
 // 안건 종류별 투표 문구 (agree = 안건 통과 쪽, disagree = 안건 기각 쪽)
 const VOTE_LABELS = {
     defense: { agree: '👎 악평이 맞아요', disagree: '🛡️ 반론이 맞아요', agreeShort: '악평 인정', disagreeShort: '반론 인정', agreeStamp: '악평 인정', disagreeStamp: '반론 인정' },
@@ -1030,7 +1048,9 @@ function renderProfile() {
 
         <div style="text-align: center;"> 
             <div style="font-size: 32px; font-weight: bold; color: #333d4b; margin-top: 20px;">${isDelisted ? '💀' : Math.floor(myProfile.price).toLocaleString() + ' p'}</div>
-            <div style="font-weight: bold; color: ${colorClass}; margin-bottom: 20px;">${isDelisted ? '' : sign + Math.floor(changeAmount).toLocaleString() + ' p (' + sign + changeRate + '%)'}</div>
+            <div style="font-weight: bold; color: ${colorClass}; margin-bottom: 12px;">${isDelisted ? '' : sign + Math.floor(changeAmount).toLocaleString() + ' p (' + sign + changeRate + '%)'}</div>
+            ${priceRangeHtml(myProfile)}
+            ${narackBannerHtml(myProfile)}
         </div>
 
         <div style="background: white; padding: 15px; border-radius: 16px; margin-bottom: 20px; box-shadow: 0 4px 12px rgba(0,0,0,0.03); border: 1px solid #f2f4f6;"><canvas id="priceChart" style="width:100%; height:150px;"></canvas></div>

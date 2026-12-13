@@ -107,9 +107,17 @@ def scheduler_tick():
     for room in db["rooms"].find({"agendas": {"$elemMatch": {"status": "active", "created_at": {"$lt": cut_24h}}}}, {"agendas": 1}):
         for a in room.get("agendas", []):
             if a.get("status") != "active" or a.get("created_at", "") >= cut_24h: continue
-            if close_agenda(room["_id"], a["id"], "resolved"):
+            # 내보내기·상장폐지는 24시간 안에 과반 찬성이 없으면 부결, 나머지는 기존처럼 가결
+            if a.get("type") in ("kick", "delist"):
+                if close_agenda(room["_id"], a["id"], "rejected"):
+                    execute_rejection(a, time_str)
+            elif close_agenda(room["_id"], a["id"], "resolved"):
                 execute_verdict(room["_id"], a, time_str, auto=True)
     db["rooms"].update_many({"agendas.created_at": {"$lt": cut_48h}}, {"$pull": {"agendas": {"created_at": {"$lt": cut_48h}}}})
+
+    # 📉 주가에 맞춰 최고·최저가와 나락 상태를 갱신하고, 나락 30일이 지난 사람은 상장폐지 투표를 열어요
+    sync_price_state()
+    open_due_delist_votes(datetime.utcnow())
 
     # 🌱 상장폐지 7일이 지난 사람은 재상장 투표를 자동으로 열어요
     open_due_revivals(datetime.utcnow())
@@ -538,19 +546,68 @@ def change_price(email: str, delta, time_str: str, noti=None):
     record_price(email, price, time_str)
     return price
 
-def mark_narack_if_low(email: str, hitter_email, hitter_name):
-    """최고가 대비 30% 이하로 떨어졌고 아직 나락 표시가 없으면 나락 시작을 기록합니다."""
-    db["users"].update_one(
-        {"_id": email, "profile.narackStartTime": {"$in": [None, ""]},
-         "$expr": {"$lte": ["$profile.price", {"$multiply": [{"$ifNull": ["$profile.maxPrice", 20000]}, 0.3]}]}},
-        {"$set": {"profile.narackStartTime": datetime.utcnow().isoformat(),
-                  "profile.narackLastHitEmail": hitter_email, "profile.narackLastHitName": hitter_name}})
+NARACK_RATIO = 0.3   # 최고가의 30% 이하면 나락
+NARACK_DAYS = 30     # 나락 30일이 지나면 상장폐지 투표
+
+def sync_price_state(match: dict = None):
+    """어디서 주가가 바뀌었든(악평·상점·도박·출석…) 최고·최저 주가와 나락 상태를 지금 주가에 맞춥니다.
+    스케줄러가 10분마다 모든 유저에게, /api/data가 접속한 유저에게 바로 실행해요."""
+    match = dict(match or {})
+    has_price = {**match, "profile.price": {"$type": "number"}}
+    # 역대 최고가(기본 20,000p)·최저가 (최저가는 그래프 기록까지 포함)
+    db["users"].update_many(has_price, [{"$set": {
+        "profile.maxPrice": {"$max": [{"$ifNull": ["$profile.maxPrice", 20000]}, "$profile.price"]},
+        "profile.minPrice": {"$min": [{"$ifNull": ["$profile.minPrice", "$profile.price"]}, "$profile.price",
+                                      {"$min": {"$ifNull": ["$profile.priceHistory", []]}}]},
+    }}])
+    line = {"$multiply": [{"$ifNull": ["$profile.maxPrice", 20000]}, NARACK_RATIO]}
+    alive = {**has_price, "profile.status": {"$ne": "delisted"}}
+    # 나락 진입: 최고가의 30% 이하인데 아직 표시가 없으면
+    for u in db["users"].find({**alive, "profile.narackStartTime": {"$in": [None, ""]}, "$expr": {"$lte": ["$profile.price", line]}}, {"_id": 1}):
+        r = db["users"].update_one({"_id": u["_id"], "profile.narackStartTime": {"$in": [None, ""]}},
+                                   {"$set": {"profile.narackStartTime": datetime.utcnow().isoformat()}})
+        if r.modified_count:
+            push_noti(u["_id"], f"📉 [나락] 주가가 최고가의 30% 이하로 떨어졌어요. {NARACK_DAYS}일 안에 회복하지 못하면 상장폐지 투표가 열려요!")
+    # 나락 탈출: 어떤 방법으로든 30%를 넘기면
+    for u in db["users"].find({**has_price, "profile.narackStartTime": {"$nin": [None, ""]}, "$expr": {"$gt": ["$profile.price", line]}}, {"_id": 1}):
+        r = db["users"].update_one({"_id": u["_id"], "profile.narackStartTime": {"$nin": [None, ""]}, "$expr": {"$gt": ["$profile.price", line]}},
+                                   {"$set": {"profile.narackStartTime": None}})
+        if r.modified_count:
+            push_noti(u["_id"], "📈 [나락 탈출] 주가가 최고가의 30% 위로 회복했어요!")
+
+def open_due_delist_votes(now: datetime):
+    """나락 30일이 지난 사람은 접속하지 않아도, 속한 클럽마다 상장폐지 투표를 자동으로 엽니다."""
+    cut = (now - timedelta(days=NARACK_DAYS)).isoformat()
+    for u in db["users"].find({"profile.status": {"$ne": "delisted"}, "profile.narackStartTime": {"$nin": [None, ""], "$lt": cut}},
+                              {"profile.name": 1, "profile.narackStartTime": 1, "profile.narackLastHitName": 1}):
+        rooms = [r["_id"] for r in db["rooms"].find({"members": u["_id"]}, {"_id": 1})]
+        if not rooms: continue  # 클럽이 없으면 투표를 열 곳이 없어요 (클럽에 들어가면 다음 검사 때 열려요)
+        prof = u.get("profile") or {}
+        # 나락 시작 시각을 '지금'으로 바꾼 요청만 엽니다 (두 번 열리지 않게, 부결되면 다시 30일)
+        claim = db["users"].update_one({"_id": u["_id"], "profile.narackStartTime": prof["narackStartTime"]},
+                                       {"$set": {"profile.narackStartTime": now.isoformat()}})
+        if claim.modified_count == 0: continue
+        name = prof.get("name", "알 수 없음")
+        # 🔒 타격자는 이메일이 아니라 이름으로 (익명이면 '익명(???)'). 같은 클럽에 있는지는 상관없어요
+        hitter = prof.get("narackLastHitName") or "없음"
+        reason = f"[시스템 자동 상정] {name}님이 최고가의 30% 이하 '나락' 상태에서 {NARACK_DAYS}일 동안 회복하지 못했어요. (마지막 타격자: {hitter})"
+        opened = False
+        for room_code in rooms:
+            opened = open_agenda_once(room_code, "delist", u["_id"], name, "system", reason) or opened
+        if opened:
+            push_noti(u["_id"], f"🚨 [상장폐지 투표] 나락 {NARACK_DAYS}일이 지나 클럽에서 상장폐지 투표가 열렸어요!")
+            send_push_notification(u["_id"], "🚨 상장폐지 투표 시작", "나락 상태가 30일 동안 이어져 상장폐지 투표가 열렸어요.")
+
+def record_last_hitter(email: str, hitter_email, hitter_name):
+    """악평이 주가에 반영될 때마다 '마지막 타격자'를 기록하고, 바로 나락 여부를 확인해요."""
+    db["users"].update_one({"_id": email}, {"$set": {"profile.narackLastHitEmail": hitter_email, "profile.narackLastHitName": hitter_name}})
+    sync_price_state({"_id": email})
 
 def apply_bad_eval(email: str, ev: dict, time_str: str, noti_msg: str):
     """확정된 악평을 주가에 반영합니다. (대기열에서 먼저 꺼낸 요청만 호출)"""
     base = ((db["users"].find_one({"_id": email}, {"profile.basePrice": 1}) or {}).get("profile") or {}).get("basePrice", 20000)
     change_price(email, -base * ev["intensity"] * 0.01, time_str, noti=[noti_msg])
-    mark_narack_if_low(email, ev.get("evaluator_email"), ev.get("evaluator_name"))
+    record_last_hitter(email, ev.get("evaluator_email"), ev.get("evaluator_name"))
 
 def hide_anonymous_evaluators(prof: dict) -> dict:
     """내 악평 대기열·나락 기록에서 공격자 이메일을 지운 사본을 돌려줍니다. (화면은 이름만 씀)"""
@@ -588,12 +645,14 @@ def execute_verdict(room_code: str, a: dict, time_str: str, auto: bool = False) 
             push_noti(creator, f"🚪 [내보내기 가결] {t_name}님을 내보내는 안건이 통과되었습니다.")
         return f"과반수 찬성으로 {t_name}님이 클럽에서 나갔습니다."
     if a["type"] == "delist":
-        db["users"].update_one({"_id": t_email}, {
+        res = db["users"].update_one({"_id": t_email, "profile.status": {"$ne": "delisted"}}, {
             "$set": {"profile.status": "delisted", "profile.price": 0,
                      "profile.delistedAt": datetime.utcnow().isoformat(), "profile.revivalAutoOpened": False,
                      "profile.narackStartTime": None, "profile.narackLastHitEmail": None, "profile.narackLastHitName": None},
             "$push": {"noti": noti_each(f"💀 [상장폐지] {'24시간 무응답으로 ' if auto else ''}상장폐지 재판이 가결되었습니다.")}})
+        if res.modified_count == 0: return f"{t_name}님은 이미 상장폐지된 상태입니다."
         record_price(t_email, 0, time_str)
+        close_other_agendas("delist", t_email)
         send_push_notification(t_email, "💀 상장폐지 확정", "재판에서 패소하여 상장폐지 되었습니다.")
         return f"{t_name}님이 최종 상장폐지되었습니다."
     if a["type"] == "revival":
@@ -604,11 +663,7 @@ def execute_verdict(room_code: str, a: dict, time_str: str, auto: bool = False) 
             "$push": {"noti": noti_each(f"🌱 [재상장] {'24시간 무응답으로 ' if auto else ''}재상장 투표가 가결되어 {REVIVAL_PRICE:,}p로 다시 시작합니다!")}})
         if res.modified_count == 0: return f"{t_name}님은 이미 재상장된 상태입니다."
         record_price(t_email, REVIVAL_PRICE, time_str)
-        # 다른 클럽에서 진행 중인 같은 사람의 재상장 투표는 함께 마감해요
-        db["rooms"].update_many(
-            {"agendas": {"$elemMatch": {"type": "revival", "target_email": t_email, "status": "active"}}},
-            {"$set": {"agendas.$[a].status": "resolved"}},
-            array_filters=[{"a.type": "revival", "a.target_email": t_email, "a.status": "active"}])
+        close_other_agendas("revival", t_email)  # 다른 클럽의 같은 투표는 함께 마감
         send_push_notification(t_email, "🌱 재상장 성공", f"재상장 투표가 가결되어 {REVIVAL_PRICE:,}p로 다시 시작합니다!")
         return f"{t_name}님이 기적적으로 회생(재상장) 되었습니다!"
     if a["type"] == "defense":
@@ -617,18 +672,28 @@ def execute_verdict(room_code: str, a: dict, time_str: str, auto: bool = False) 
         return f"[재판 패소] 배심원단이 악평을 정당하다고 판결했습니다! {t_name}님의 주가가 하락합니다."
     return "안건이 가결되었습니다."
 
-def open_revival_agenda(room_code: str, target_email: str, target_name: str, creator_email: str, reason: str) -> bool:
-    """재상장 투표를 엽니다. 같은 사람의 재상장 투표가 이미 진행 중이면 열지 않아요."""
+def open_agenda_once(room_code: str, agenda_type: str, target_email: str, target_name: str, creator_email: str, reason: str) -> bool:
+    """투표를 엽니다. 같은 사람에게 같은 종류의 투표가 이미 진행 중이면 열지 않아요."""
     agenda = {
         "id": str(uuid.uuid4()), "creator_email": creator_email, "target_email": target_email, "target_name": target_name,
-        "type": "revival", "reason": reason,
+        "type": agenda_type, "reason": reason,
         "agreeVotes": 0, "disagreeVotes": 0, "votedUsers": [], "status": "active",
         "created_at": datetime.utcnow().isoformat()
     }
     res = db["rooms"].update_one(
-        {"_id": room_code, "agendas": {"$not": {"$elemMatch": {"type": "revival", "target_email": target_email, "status": "active"}}}},
+        {"_id": room_code, "agendas": {"$not": {"$elemMatch": {"type": agenda_type, "target_email": target_email, "status": "active"}}}},
         {"$push": {"agendas": agenda}})
     return res.modified_count == 1
+
+def open_revival_agenda(room_code: str, target_email: str, target_name: str, creator_email: str, reason: str) -> bool:
+    return open_agenda_once(room_code, "revival", target_email, target_name, creator_email, reason)
+
+def close_other_agendas(agenda_type: str, target_email: str):
+    """다른 클럽에서 진행 중인 같은 사람·같은 종류의 투표를 함께 마감해요."""
+    db["rooms"].update_many(
+        {"agendas": {"$elemMatch": {"type": agenda_type, "target_email": target_email, "status": "active"}}},
+        {"$set": {"agendas.$[a].status": "resolved"}},
+        array_filters=[{"a.type": agenda_type, "a.target_email": target_email, "a.status": "active"}])
 
 def open_due_revivals(now: datetime) -> None:
     """상장폐지 7일이 지난 사람마다, 속한 클럽에 재상장 투표를 한 번씩 자동으로 엽니다."""
@@ -656,6 +721,9 @@ def execute_rejection(a: dict, time_str: str) -> str:
     if a["type"] == "kick":
         push_noti(a["target_email"], "🚪 [내보내기 부결] 나를 내보내려던 투표가 부결되었습니다.")
         return "반대표가 많아 내보내기 안건이 기각되었습니다."
+    if a["type"] == "delist":
+        push_noti(a["target_email"], f"🙏 [상장폐지 부결] 상장폐지 투표가 부결됐어요. 나락에서 회복하지 못하면 {NARACK_DAYS}일 뒤 다시 열려요.")
+        return f"{a.get('target_name', '')}님의 상장폐지가 부결되었습니다."
     if a["type"] == "revival":
         push_noti(a["target_email"], "🥀 [재상장 부결] 재상장 투표가 부결되었습니다. 클럽 친구가 다시 발의할 수 있어요.")
         return f"반대표가 많아 {a.get('target_name', '')}님의 재상장이 부결되었습니다."
@@ -808,6 +876,7 @@ def get_user_data(authorization: str = Header(None)):
     email = verify_google_token(authorization)
     if not email: return {"status": "unauthenticated", "message": "인증 실패"}
 
+    sync_price_state({"_id": email})  # 최고·최저가와 나락 상태를 지금 주가에 맞춤
     user_data = db["users"].find_one({"_id": email})
     if not user_data: return {"isNewUser": True, "profile": {}, "noti": [], "my_rooms": [], "global_ranking": []}
 
@@ -829,30 +898,6 @@ def get_user_data(authorization: str = Header(None)):
         db["users"].update_one({"_id": email, "profile.lastRefillMonday": {"$ne": recent_monday}},
                                {"$set": {f"profile.{k}": v for k, v in refill.items()}})
         profile.update(refill)
-
-    # 나락 상태 30일 지속 시 시스템 재판 자동 상정
-    if profile.get("narackStartTime") and profile.get("narackLastHitEmail"):
-        start_time = parse_time_safe(profile["narackStartTime"])
-        if start_time and datetime.utcnow() >= start_time + timedelta(days=30):
-            last_hit_email = profile["narackLastHitEmail"]
-            common_room = db["rooms"].find_one({"members": {"$all": [email, last_hit_email]}})
-            if common_room:
-                # 나락 표시를 먼저 지운 요청만 재판을 엽니다 (동시에 두 번 열리는 것 방지)
-                claim = db["users"].update_one(
-                    {"_id": email, "profile.narackStartTime": profile["narackStartTime"]},
-                    {"$set": {"profile.narackStartTime": None, "profile.narackLastHitEmail": None, "profile.narackLastHitName": None}})
-                if claim.modified_count:
-                    # 🔒 타격자는 이메일이 아니라 이름으로 적어요 (익명이면 '익명(???)')
-                    hitter = profile.get("narackLastHitName") or "알 수 없음"
-                    agenda = {
-                        "id": str(uuid.uuid4()), "creator_email": "system", "target_email": email,
-                        "target_name": profile.get("name", "알 수 없음"), "type": "delist",
-                        "reason": f"[시스템 자동 상정] 최고 주가 대비 -70% 이하의 나락 상태에서 30일 동안 탈출하지 못했습니다. (마지막 타격자: {hitter})",
-                        "agreeVotes": 0, "disagreeVotes": 0, "votedUsers": [], "status": "active",
-                        "created_at": datetime.utcnow().isoformat()
-                    }
-                    db["rooms"].update_one({"_id": common_room["_id"]}, {"$push": {"agendas": agenda}})
-                profile["narackStartTime"] = None; profile["narackLastHitEmail"] = None; profile["narackLastHitName"] = None
 
     # 유저가 참여 중인 클럽 방 정보 가공 (시간 검사 코드가 삭제되어 매우 가벼워짐!)
     my_rooms_cursor = db["rooms"].find({"members": email})
@@ -1124,9 +1169,7 @@ def evaluate_user(data: EvalData, authorization: str = Header(None)):
         db["users"].update_one({"_id": data.target_email}, {"$max": {"profile.maxPrice": new_price}})
         send_push_notification(data.target_email, "👍 호평 도착!", f"{evaluator_name}님이 주가를 올려주셨습니다!")
 
-        t_prof = updated_target["profile"]
-        if t_prof.get("narackStartTime") and new_price > (max(t_prof.get("maxPrice", 20000), new_price) * 0.3):
-            db["users"].update_one({"_id": data.target_email}, {"$set": {"profile.narackStartTime": None, "profile.narackLastHitEmail": None, "profile.narackLastHitName": None}})
+        sync_price_state({"_id": data.target_email})  # 30% 위로 회복했으면 나락 탈출
 
         count_eval_missions(data)
         return {"status": "success", "message": "호평이 즉시 반영되었습니다."}
