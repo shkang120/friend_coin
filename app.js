@@ -820,7 +820,7 @@ function renderProfile() {
     const logoutBtn = `<button style="width: 100%; padding: 12px; border-radius: 12px; background: #ffebee; color: #c62828; font-weight: bold; border: none; cursor: pointer; margin-top: 20px; margin-bottom: 100px; display:flex; align-items:center; justify-content:center; gap:6px; font-size:14px;" onclick="handleLogout()">🚪 로그아웃</button>`;
 
     let actionBtn = `${dailyBtn}${adDoubleBtn}${weeklyBtn}${adTicketBtn}`;
-    if (isDelisted) { actionBtn = `<div style="background:#ffebee; color:#c62828; padding:15px; border-radius:12px; font-weight:bold; text-align:center; font-size:14px; margin-bottom:15px;">💀 코인이 상장폐지 상태입니다. 시스템의 구제 재판을 기다리세요.</div>`; }
+    if (isDelisted) { actionBtn = `<div style="background:#ffebee; color:#c62828; padding:15px; border-radius:12px; font-weight:bold; text-align:center; font-size:14px; margin-bottom:15px;">💀 코인이 상장폐지 상태입니다.<div style="font-weight:normal; font-size:12px; margin-top:6px;">클럽 친구가 🌱 재상장 투표를 열 수 있고, 상장폐지 7일이 지나면 자동으로 열려요.<br>과반수가 찬성하면 10,000p로 다시 시작합니다.</div></div>`; }
 
     // --- 1. 포인트 상점 UI (공통 5종) ---
     const shopHtml = `
@@ -1220,7 +1220,7 @@ async function refreshChat() { showLoading(); await forceSync(); hideLoading(); 
 
 function openFriendDetail(friendEmail) {
     const room = myRooms.find(r => r.room_code === currentRoomCode); const friend = room.members.find(m => m.email === friendEmail); if (!friend) return; currentSelectedFriend = friend;
-    if (friend.status === 'delisted') { alert(`💀 상장폐지된 코인은 더 이상 평가할 수 없습니다.`); return; }
+    if (friend.status === 'delisted') { proposeRevival(friend.email, friend.name); return; }
     let modal = document.getElementById('eval-modal'); if(!modal) { modal = document.createElement('div'); modal.id = 'eval-modal'; modal.style.cssText = "position:fixed; top:0; left:0; width:100%; height:100%; background:rgba(0,0,0,0.5); z-index:9999; display:none; justify-content:center; align-items:center;"; document.body.appendChild(modal); }
     evalState.p1 = Math.floor(friend.price * 0.01); evalState.p2 = Math.floor(friend.price * 0.02); evalState.p3 = Math.floor(friend.price * 0.03); evalState.type = null; evalState.intensity = null;
     const yPrice = getYesterdayClosePrice(friend); const cAmt = friend.price - yPrice; const cRate = yPrice > 0 ? ((cAmt / yPrice) * 100).toFixed(1) : 0; const cColor = cAmt > 0 ? '#ff3b30' : (cAmt < 0 ? '#3182f6' : '#8b95a1'); const cSign = cAmt > 0 ? '+' : '';
@@ -1269,6 +1269,25 @@ function openFriendDetail(friendEmail) {
         </div>
     `;
     modal.style.display = 'flex'; setTimeout(() => drawFriendPriceChart(friend), 50);
+}
+
+// 🌱 상장폐지된 친구의 재상장 투표 발의 (과반 찬성이면 10,000p로 복귀)
+window.proposeRevival = async function(targetEmail, targetName) {
+    if (targetEmail === myEmail) { alert("💀 상장폐지된 코인입니다. 클럽 친구가 재상장 투표를 열어줄 수 있어요."); return; }
+    if (!confirm(`💀 [${targetName}] 님은 상장폐지된 코인이라 평가할 수 없습니다.\n\n🌱 재상장 투표를 열까요? 과반수가 찬성하면 10,000p로 다시 시작합니다.`)) return;
+    const reason = prompt(`[${targetName}] 님을 다시 상장시키고 싶은 이유를 간단히 적어주세요:`);
+    if (!reason || reason.trim() === "") return;
+
+    showLoading();
+    try {
+        const res = await fetch(`${BACKEND_URL}/api/agenda/create`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${localStorage.getItem('fc_id_token')}` },
+            body: JSON.stringify({ room_code: currentRoomCode, creator_email: myEmail, target_email: targetEmail, agenda_type: 'revival', reason: reason.trim() })
+        });
+        const data = await res.json();
+        if (data.status === 'success') { showToast(data.message); await forceSync(); switchTab('meeting'); } else { alert(data.message); }
+    } catch(e) { alert("통신 오류"); } finally { hideLoading(); }
 }
 
 window.kickUser = async function(targetEmail, targetName) {

@@ -110,6 +110,9 @@ async def run_background_scheduler():
                         execute_verdict(room["_id"], a, time_str, auto=True)
             db["rooms"].update_many({"agendas.created_at": {"$lt": cut_48h}}, {"$pull": {"agendas": {"created_at": {"$lt": cut_48h}}}})
 
+            # 🌱 상장폐지 7일이 지난 사람은 재상장 투표를 자동으로 열어요
+            open_due_revivals(datetime.utcnow())
+
             # 🎟️ 24시간 지난 제비뽑기는 남은 제비를 자동으로 나눠주고 마감합니다
             expire_before = (datetime.utcnow() - timedelta(hours=MINIGAME_DRAW_HOURS)).isoformat()
             for room in db["rooms"].find({"minigames": {"$elemMatch": {"type": "draw", "status": "open", "created_at": {"$lt": expire_before}}}}, {"minigames": 1}):
@@ -498,6 +501,8 @@ def agenda_for_client(a: dict) -> dict:
 #    같은 순간 다른 요청이 바꾼 값이 사라지지 않게 합니다.
 NOTI_LIMIT = 15             # 알림은 최근 15개만 보관
 PRICE_HISTORY_LIMIT = 200   # 주가 그래프 점은 최근 200개만 보관
+REVIVAL_PRICE = 10000       # 재상장하면 10,000p에서 새로 시작
+REVIVAL_AUTO_DAYS = 7       # 상장폐지 7일 뒤 시스템이 재상장 투표를 자동으로 열어요
 
 def noti_each(*msgs) -> dict:
     """알림을 맨 앞에 넣고 최근 NOTI_LIMIT개만 남기는 $push 값"""
@@ -574,16 +579,27 @@ def execute_verdict(room_code: str, a: dict, time_str: str, auto: bool = False) 
         return f"과반수 찬성으로 {t_name}님이 클럽에서 나갔습니다."
     if a["type"] == "delist":
         db["users"].update_one({"_id": t_email}, {
-            "$set": {"profile.status": "delisted", "profile.price": 0},
+            "$set": {"profile.status": "delisted", "profile.price": 0,
+                     "profile.delistedAt": datetime.utcnow().isoformat(), "profile.revivalAutoOpened": False,
+                     "profile.narackStartTime": None, "profile.narackLastHitEmail": None, "profile.narackLastHitName": None},
             "$push": {"noti": noti_each(f"💀 [상장폐지] {'24시간 무응답으로 ' if auto else ''}상장폐지 재판이 가결되었습니다.")}})
         record_price(t_email, 0, time_str)
         send_push_notification(t_email, "💀 상장폐지 확정", "재판에서 패소하여 상장폐지 되었습니다.")
         return f"{t_name}님이 최종 상장폐지되었습니다."
     if a["type"] == "revival":
-        db["users"].update_one({"_id": t_email}, {
-            "$set": {"profile.status": "active", "profile.price": 10000},
-            "$push": {"noti": noti_each(f"🌱 [회생 가결] {'24시간 무응답으로 ' if auto else ''}회생 재판이 가결되어 재상장되었습니다!")}})
-        record_price(t_email, 10000, time_str)
+        # 아직 상장폐지 상태일 때만 되살려요 (다른 클럽 투표로 이미 재상장됐으면 아무것도 안 함)
+        res = db["users"].update_one({"_id": t_email, "profile.status": "delisted"}, {
+            "$set": {"profile.status": "active", "profile.price": REVIVAL_PRICE, "profile.maxPrice": REVIVAL_PRICE},
+            "$unset": {"profile.delistedAt": "", "profile.revivalAutoOpened": ""},
+            "$push": {"noti": noti_each(f"🌱 [재상장] {'24시간 무응답으로 ' if auto else ''}재상장 투표가 가결되어 {REVIVAL_PRICE:,}p로 다시 시작합니다!")}})
+        if res.modified_count == 0: return f"{t_name}님은 이미 재상장된 상태입니다."
+        record_price(t_email, REVIVAL_PRICE, time_str)
+        # 다른 클럽에서 진행 중인 같은 사람의 재상장 투표는 함께 마감해요
+        db["rooms"].update_many(
+            {"agendas": {"$elemMatch": {"type": "revival", "target_email": t_email, "status": "active"}}},
+            {"$set": {"agendas.$[a].status": "resolved"}},
+            array_filters=[{"a.type": "revival", "a.target_email": t_email, "a.status": "active"}])
+        send_push_notification(t_email, "🌱 재상장 성공", f"재상장 투표가 가결되어 {REVIVAL_PRICE:,}p로 다시 시작합니다!")
         return f"{t_name}님이 기적적으로 회생(재상장) 되었습니다!"
     if a["type"] == "defense":
         apply_defense_loss(a, time_str)
@@ -591,11 +607,48 @@ def execute_verdict(room_code: str, a: dict, time_str: str, auto: bool = False) 
         return f"[재판 패소] 배심원단이 악평을 정당하다고 판결했습니다! {t_name}님의 주가가 하락합니다."
     return "안건이 가결되었습니다."
 
+def open_revival_agenda(room_code: str, target_email: str, target_name: str, creator_email: str, reason: str) -> bool:
+    """재상장 투표를 엽니다. 같은 사람의 재상장 투표가 이미 진행 중이면 열지 않아요."""
+    agenda = {
+        "id": str(uuid.uuid4()), "creator_email": creator_email, "target_email": target_email, "target_name": target_name,
+        "type": "revival", "reason": reason,
+        "agreeVotes": 0, "disagreeVotes": 0, "votedUsers": [], "status": "active",
+        "created_at": datetime.utcnow().isoformat()
+    }
+    res = db["rooms"].update_one(
+        {"_id": room_code, "agendas": {"$not": {"$elemMatch": {"type": "revival", "target_email": target_email, "status": "active"}}}},
+        {"$push": {"agendas": agenda}})
+    return res.modified_count == 1
+
+def open_due_revivals(now: datetime) -> None:
+    """상장폐지 7일이 지난 사람마다, 속한 클럽에 재상장 투표를 한 번씩 자동으로 엽니다."""
+    # 이 기능 전에 상장폐지된 사람은 폐지 시각 기록이 없으니, 지금부터 7일을 셉니다
+    db["users"].update_many({"profile.status": "delisted", "profile.delistedAt": {"$exists": False}},
+                            {"$set": {"profile.delistedAt": now.isoformat(), "profile.revivalAutoOpened": False}})
+    cut = (now - timedelta(days=REVIVAL_AUTO_DAYS)).isoformat()
+    for user in db["users"].find({"profile.status": "delisted", "profile.delistedAt": {"$lt": cut}, "profile.revivalAutoOpened": {"$ne": True}},
+                                 {"profile.name": 1}):
+        # 표시를 먼저 바꾼 경우에만 엽니다 (두 번 열리지 않게)
+        claim = db["users"].update_one({"_id": user["_id"], "profile.revivalAutoOpened": {"$ne": True}},
+                                       {"$set": {"profile.revivalAutoOpened": True}})
+        if claim.modified_count == 0: continue
+        name = (user.get("profile") or {}).get("name", "알 수 없음")
+        reason = f"[시스템 자동 상정] {name}님이 상장폐지된 지 {REVIVAL_AUTO_DAYS}일이 지났습니다. 다시 기회를 줄까요?"
+        opened = False
+        for room in db["rooms"].find({"members": user["_id"]}, {"_id": 1}):
+            opened = open_revival_agenda(room["_id"], user["_id"], name, "system", reason) or opened
+        if opened:
+            push_noti(user["_id"], f"🌱 [재상장 투표] 상장폐지 {REVIVAL_AUTO_DAYS}일이 지나 클럽에서 재상장 투표가 열렸습니다!")
+            send_push_notification(user["_id"], "🌱 재상장 투표 시작", "클럽 친구들이 재상장 여부를 투표하고 있어요!")
+
 def execute_rejection(a: dict, time_str: str) -> str:
     """부결된 안건의 뒷처리를 하고 결과 문구를 돌려줍니다."""
     if a["type"] == "kick":
         push_noti(a["target_email"], "🚪 [내보내기 부결] 나를 내보내려던 투표가 부결되었습니다.")
         return "반대표가 많아 내보내기 안건이 기각되었습니다."
+    if a["type"] == "revival":
+        push_noti(a["target_email"], "🥀 [재상장 부결] 재상장 투표가 부결되었습니다. 클럽 친구가 다시 발의할 수 있어요.")
+        return f"반대표가 많아 {a.get('target_name', '')}님의 재상장이 부결되었습니다."
     if a["type"] == "defense":
         change_price(a["target_email"], 1100, time_str,
                      noti=["🎉 [재판 승소] 방어에 성공하여 소송 비용 환급 및 승소 위자료를 포함해 총 1,100p를 지급받았습니다!"])
@@ -1363,7 +1416,16 @@ def create_agenda(data: AgendaData, authorization: str = Header(None)):
         }
         db["rooms"].update_one({"_id": data.room_code}, {"$push": {"agendas": agenda}})
         return {"status": "success", "message": "내보내기 투표가 시작되었습니다!"}
-        
+
+    if data.agenda_type == "revival":
+        if not target or target.get("profile", {}).get("status") != "delisted":
+            return {"status": "error", "message": "상장폐지된 친구만 재상장 투표를 열 수 있습니다."}
+        reason = f"[재상장 투표] {profile.get('name')}님이 {target_name}님의 재상장을 건의했습니다.\n[사유]: {data.reason}"
+        if not open_revival_agenda(data.room_code, data.target_email, target_name, email, reason):
+            return {"status": "error", "message": "이미 진행 중인 재상장 투표가 있습니다."}
+        push_noti(data.target_email, f"🌱 [재상장 투표] {profile.get('name')}님이 나의 재상장 투표를 열었습니다!")
+        return {"status": "success", "message": "재상장 투표가 시작되었습니다!"}
+
     return {"status": "error", "message": "잘못된 안건 타입입니다."}
 
 @app.post("/api/agenda/vote")
