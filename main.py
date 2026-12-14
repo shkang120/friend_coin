@@ -1,5 +1,7 @@
 from fastapi import FastAPI, UploadFile, File, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+import traceback
 from pydantic import BaseModel, Field
 from pymongo import MongoClient
 import os
@@ -178,6 +180,16 @@ async def run_background_scheduler():
         # 다음 검사까지 10분 대기 (서버가 켜지면 기다리지 않고 바로 첫 검사를 합니다)
         await asyncio.sleep(600)
 
+@app.middleware("http")
+async def catch_server_errors(request, call_next):
+    """서버 오류가 나도 화면에 이유를 보여줄 수 있게 JSON으로 답하고, Render 로그에 자세한 내용을 남겨요.
+    (그냥 두면 브라우저가 '통신 오류'로만 받아서 원인을 알 수 없어요. CORS보다 안쪽에 있어야 해서 CORS 등록보다 먼저 둡니다)"""
+    try:
+        return await call_next(request)
+    except Exception:
+        print(f"Server Error on {request.url.path}:\n{traceback.format_exc()}")
+        return JSONResponse({"status": "error", "message": "서버에서 오류가 났어요. 잠시 뒤 다시 시도해 주세요."}, status_code=500)
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -294,7 +306,10 @@ TITLE_NAMES = {t["name"] for t in TITLE_DEFS}
 def add_stat(emails, key: str, n: int = 1):
     """칭호용 누적 기록(profile.stats.<key>)을 올립니다."""
     emails = [emails] if isinstance(emails, str) else list(emails)
-    if emails and n: db["users"].update_many({"_id": {"$in": emails}}, {"$inc": {f"profile.stats.{key}": n}})
+    if not (emails and n): return
+    # 옛 계정은 stats가 null일 수 있어요 → 빈 칸으로 고친 뒤 올림
+    db["users"].update_many({"_id": {"$in": emails}, "profile.stats": {"$exists": True, "$not": {"$type": "object"}}}, {"$set": {"profile.stats": {}}})
+    db["users"].update_many({"_id": {"$in": emails}}, {"$inc": {f"profile.stats.{key}": n}})
 
 
 def title_met(t: dict, cur) -> bool:
@@ -380,6 +395,7 @@ class RespondEvalData(BaseModel):
     email: str
     eval_id: str
     action: str
+    rebuttal: str = Field("", max_length=300)  # 이의제기할 때 적는 반론
 
 class EventAddData(BaseModel):
     room_code: str
@@ -503,6 +519,10 @@ def push_noti(email: str, *msgs):
 
 def record_price(email: str, price, time_str: str):
     """주가 그래프에 점 하나를 추가합니다."""
+    # 옛 계정은 그래프 칸이 배열이 아닌 값(null 등)으로 남아 있을 수 있어요 → 빈 배열로 고친 뒤 추가
+    broken = {"$exists": True, "$not": {"$type": "array"}}
+    db["users"].update_one({"_id": email, "$or": [{"profile.priceHistory": broken}, {"profile.timeHistory": broken}]},
+                           {"$set": {"profile.priceHistory": [], "profile.timeHistory": []}})
     db["users"].update_one({"_id": email}, {"$push": {
         "profile.priceHistory": {"$each": [price], "$slice": -PRICE_HISTORY_LIMIT},
         "profile.timeHistory": {"$each": [time_str], "$slice": -PRICE_HISTORY_LIMIT},
@@ -1178,41 +1198,47 @@ def respond_pending_evaluation(data: RespondEvalData, authorization: str = Heade
         return {"status": "success", "message": "악평을 승인하여 주가 변동이 최종 반영되었습니다."}
 
     elif data.action == "defend":
+        rebuttal = data.rebuttal.strip()
+        if not rebuttal: return {"status": "error", "message": "반론을 적어주세요. 클럽 친구들이 악평 사유와 반론을 보고 투표해요."}
         cur_month = datetime.utcnow().strftime("%Y-%m")
-        used = profile.get("defense_count", 0) if profile.get("defense_month") == cur_month else 0
-        if used >= 3: return {"status": "error", "message": "이번 달 방어 재판권(3회)을 전부 소급 사용하셨습니다. 기각 불가."}
+        same_month = profile.get("defense_month") == cur_month
+        used = (profile.get("defense_count") or 0) if same_month else 0
+        if used >= 3: return {"status": "error", "message": "이번 달 이의제기(3회)를 모두 사용했어요."}
 
         is_anon = target_eval["evaluator_name"] == "익명(???)"
-        common_room = db["rooms"].find_one({"members": {"$all": [email, target_eval["evaluator_email"]]}})
-        if not common_room and not is_anon: return {"status": "error", "message": "공격한 유저와 같은 투자 클럽(방)에 소속되어 있지 않아 방어 재판을 개최할 수 없습니다."}
+        common_room = db["rooms"].find_one({"members": {"$all": [email, target_eval.get("evaluator_email")]}})
+        if not common_room and not is_anon: return {"status": "error", "message": "악평한 친구와 같은 클럽에 있어야 이의제기할 수 있어요."}
         target_room = common_room or db["rooms"].find_one({"members": email})
-        if not target_room: return {"status": "error", "message": "재판을 열 투자 클럽(방)이 없습니다. 먼저 클럽에 참여해 주세요."}
+        if not target_room: return {"status": "error", "message": "재판을 열 클럽이 없어요. 먼저 클럽에 참여해 주세요."}
 
-        # 🔥 대기열 꺼내기 + 소송비 1,000p 차감 + 재판권 사용을 한 번에 처리 (따닥 시 두 번 결제/두 번 상정 방지)
-        month_filter = {"profile.defense_month": cur_month} if profile.get("defense_month") == cur_month else {"profile.defense_month": {"$ne": cur_month}}
-        count_update = {"$inc": {"profile.price": -1000, "profile.defense_count": 1}} if used > 0 else {"$inc": {"profile.price": -1000}, "$set": {"profile.defense_count": 1, "profile.defense_month": cur_month}}
+        # 🔥 대기열 꺼내기 + 소송비 1,000p 차감 + 이번 달 사용 횟수 기록을 한 번에 (따닥 시 두 번 결제/두 번 상정 방지)
+        #    횟수는 '읽은 값 그대로일 때만' 바꿔서, 옛 계정의 null 값이어도 오류 없이 처리돼요
+        month_filter = {"profile.defense_month": cur_month, "profile.defense_count": profile.get("defense_count")} if same_month \
+            else {"profile.defense_month": {"$ne": cur_month}}
         claim = db["users"].find_one_and_update(
             {"_id": email, "profile.pending_evals.id": data.eval_id, "profile.price": {"$gte": 1000}, **month_filter},
-            {**count_update, "$pull": {"profile.pending_evals": {"id": data.eval_id}}},
+            {"$inc": {"profile.price": -1000}, "$set": {"profile.defense_count": used + 1, "profile.defense_month": cur_month},
+             "$pull": {"profile.pending_evals": {"id": data.eval_id}}},
             return_document=ReturnDocument.AFTER
         )
-        if claim: add_stat(email, "defenseTotal")
         if not claim:
-            if profile.get("price", 20000) < 1000: return {"status": "error", "message": "계좌에 1,000p 이상이 있어야 재판을 발의할 수 있습니다."}
+            if profile.get("price", 20000) < 1000: return {"status": "error", "message": "계좌에 1,000p 이상이 있어야 이의제기할 수 있어요."}
             return {"status": "error", "message": "이미 처리된 악평입니다."}
 
-        record_price(email, claim["profile"]["price"], kst_now.strftime("%m.%d %H:%M"))
-
+        # 돈을 냈으면 재판부터 확실히 엽니다 (그 뒤 기록이 실패해도 재판은 남아요)
         agenda = {
             "id": str(uuid.uuid4()), "creator_email": email, "target_email": email, "target_name": profile.get("name"),
             "type": "defense",
-            "reason": f"[악평 이의제기 방어 재판] 피고인이 {target_eval['evaluator_name']}님의 악평(-{target_eval['intensity']}%)에 정식 탄핵 요청을 제기했습니다.\n[악평 사유]: {target_eval['reason']}",
+            "reason": f"[악평 이의제기] {profile.get('name')}님이 {target_eval['evaluator_name']}님의 악평(-{target_eval['intensity']}%)이 부당하다고 이의를 제기했어요.",
+            "eval_reason": target_eval.get("reason", ""), "rebuttal": rebuttal,
             "agreeVotes": 0, "disagreeVotes": 0, "votedUsers": [], "status": "active",
             "associated_eval": target_eval, "deposit": 1000,
-            "created_at": datetime.utcnow().isoformat() 
+            "created_at": datetime.utcnow().isoformat()
         }
         db["rooms"].update_one({"_id": target_room["_id"]}, {"$push": {"agendas": agenda}})
-        return {"status": "success", "message": f"⚖️ 법정에 탄핵 상정! (소송 비용 1,000p 차감 / 남은 기회: {3 - claim['profile']['defense_count']}회)"}
+        record_price(email, claim["profile"]["price"], kst_now.strftime("%m.%d %H:%M"))
+        add_stat(email, "defenseTotal")
+        return {"status": "success", "message": f"⚖️ 이의제기 재판이 열렸어요! (소송 비용 1,000p / 이번 달 남은 기회: {3 - claim['profile']['defense_count']}회)"}
 
     return {"status": "error", "message": "알 수 없는 요청입니다."}
 
