@@ -1255,7 +1255,7 @@ function openFriendDetail(friendEmail) {
     const room = myRooms.find(r => r.room_code === currentRoomCode); const friend = room.members.find(m => m.email === friendEmail); if (!friend) return; currentSelectedFriend = friend;
     if (friend.status === 'delisted') { proposeRevival(friend.email, friend.name); return; }
     let modal = document.getElementById('eval-modal'); if(!modal) { modal = document.createElement('div'); modal.id = 'eval-modal'; modal.style.cssText = "position:fixed; top:0; left:0; width:100%; height:100%; background:rgba(0,0,0,0.5); z-index:9999; display:none; justify-content:center; align-items:center;"; document.body.appendChild(modal); }
-    evalState.p1 = Math.floor(friend.price * 0.01); evalState.p2 = Math.floor(friend.price * 0.02); evalState.p3 = Math.floor(friend.price * 0.03); evalState.type = null; evalState.intensity = null;
+    const evalPts = pct => Math.round(Math.max(friend.price, 0) * pct / 100); evalState.p1 = evalPts(1); evalState.p2 = evalPts(2); evalState.p3 = evalPts(3);  // 서버와 같은 계산: 그때의 주가 × %, 반올림 evalState.type = null; evalState.intensity = null;
     const yPrice = getYesterdayClosePrice(friend); const cAmt = friend.price - yPrice; const cRate = yPrice > 0 ? ((cAmt / yPrice) * 100).toFixed(1) : 0; const cColor = cAmt > 0 ? '#ff3b30' : (cAmt < 0 ? '#3182f6' : '#8b95a1'); const cSign = cAmt > 0 ? '+' : '';
 
     modal.innerHTML = `
@@ -1373,8 +1373,7 @@ async function submitEvaluation(evalType, intensity) {
     const isAnonymous = anonCheckbox && anonCheckbox.checked;
 
     if (evalType === 'bad') {
-        const basePrice = currentSelectedFriend.basePrice || 20000;
-        const dropAmount = basePrice * (intensity * 0.01);
+        const dropAmount = Math.round(Math.max(currentSelectedFriend.price, 0) * intensity / 100);  // 그때의 주가 기준
         const expectedPrice = currentSelectedFriend.price - dropAmount;
         const maxPrice = currentSelectedFriend.maxPrice || 20000;
         if (expectedPrice <= maxPrice * 0.3) {
