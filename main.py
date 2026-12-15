@@ -64,6 +64,7 @@ def mission_for_client(mission, my_email: str):
 def scheduler_tick():
     """만료된 악평·재판 처리, 재상장 자동 상정, 제비뽑기 마감, 주간 미션 정산을 한 번 실행합니다.
     (DB 작업이 오래 걸려도 다른 요청이 멈추지 않도록 별도 스레드에서 돌립니다)"""
+    ensure_day_open()  # 주가를 바꾸기 전에 오늘 00시 주가부터 저장
     kst_now = datetime.utcnow() + timedelta(hours=9)
 
     kst_today_str = kst_now.strftime("%Y-%m-%d")
@@ -194,6 +195,7 @@ async def catch_server_errors(request, call_next):
     """서버 오류가 나도 화면에 이유를 보여줄 수 있게 JSON으로 답하고, Render 로그에 자세한 내용을 남겨요.
     (그냥 두면 브라우저가 '통신 오류'로만 받아서 원인을 알 수 없어요. CORS보다 안쪽에 있어야 해서 CORS 등록보다 먼저 둡니다)"""
     try:
+        if _day_open_done["date"] != kst_date_today(): await asyncio.to_thread(ensure_day_open)
         return await call_next(request)
     except Exception:
         print(f"Server Error on {request.url.path}:\n{traceback.format_exc()}")
@@ -502,7 +504,7 @@ def is_safe_image_url(url) -> bool:
 #    새 필드를 만들면 여기에 넣지 않는 한 자동으로 숨겨져요. (예: 클럽 코드가 들어가는 savingsDaily)
 PUBLIC_PROFILE_FIELDS = {
     "name", "profileImage", "profileTheme", "nameColor", "equippedTitle", "emoji",
-    "status", "price", "basePrice", "maxPrice", "priceHistory", "timeHistory",
+    "status", "price", "basePrice", "maxPrice", "priceHistory", "timeHistory", "dayOpenPrice", "dayOpenDate",
 }
 
 def public_profile(prof: dict) -> dict:
@@ -525,6 +527,24 @@ def noti_each(*msgs) -> dict:
 
 def push_noti(email: str, *msgs):
     db["users"].update_one({"_id": email}, {"$push": {"noti": noti_each(*msgs)}})
+
+# 📊 그날 00시(한국 시간) 주가: 하루의 첫 주가 변동이 일어나기 전에 모두의 지금 주가를 저장해요.
+#    주가는 요청 처리나 스케줄러에서만 바뀌니까, 둘 다 시작할 때 ensure_day_open()을 먼저 부릅니다.
+_day_open_done = {"date": None}
+def kst_date_today() -> str:
+    return (datetime.utcnow() + timedelta(hours=9)).strftime("%Y-%m-%d")
+
+def snapshot_day_open(match=None):
+    """오늘 날짜로 저장된 00시 주가가 없는 유저만 지금 주가를 저장해요. (이미 저장했으면 그대로)"""
+    today = kst_date_today()
+    db["users"].update_many({**(match or {}), "profile.price": {"$exists": True}, "profile.dayOpenDate": {"$ne": today}},
+                            [{"$set": {"profile.dayOpenPrice": "$profile.price", "profile.dayOpenDate": today}}])
+
+def ensure_day_open():
+    today = kst_date_today()
+    if _day_open_done["date"] == today: return
+    snapshot_day_open()
+    _day_open_done["date"] = today
 
 def record_price(email: str, price, time_str: str):
     """주가 그래프에 점 하나를 추가합니다."""
@@ -905,6 +925,7 @@ def get_user_data(authorization: str = Header(None)):
     email = verify_google_token(authorization)
     if not email: return {"status": "unauthenticated", "message": "인증 실패"}
 
+    snapshot_day_open({"_id": email})  # 오늘 처음 가입한 사람도 00시 주가가 생기게
     sync_price_state({"_id": email})  # 최고·최저가와 나락 상태를 지금 주가에 맞춤
     user_data = db["users"].find_one({"_id": email})
     if not user_data: return {"isNewUser": True, "profile": {}, "noti": [], "my_rooms": [], "global_ranking": []}
