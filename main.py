@@ -102,7 +102,7 @@ def scheduler_tick():
             claim = db["users"].update_one({"_id": email, "profile.pending_evals.id": e["id"]},
                                            {"$pull": {"profile.pending_evals": {"id": e["id"]}}})
             if claim.modified_count == 0: continue
-            apply_bad_eval(email, e, time_str, f"⏳ [자동 수락] 24시간 무응답으로 {e['evaluator_name']}님의 악평 강제 승인 (-{e['intensity']}% 적용)")
+            apply_bad_eval(email, e, time_str, f"⏳ [자동 수락] 24시간 무응답으로 {e['evaluator_name']}님의 악평 강제 승인 (-{pct_str(bad_pct(e))}% 적용)")
             send_push_notification(email, "⏳ 악평 자동 수락", "24시간이 경과하여 악평이 자동 반영되었습니다.")
 
     # 2. 만료된 재판(agendas) 검사 및 강제 종결
@@ -648,11 +648,18 @@ def eval_amount(price, pct) -> int:
     """평가로 오르내리는 양: 그때의 주가 × %, 소수점 첫째 자리에서 반올림 (주가가 0 이하면 0)"""
     return int(math.floor(max(price or 0, 0) * pct / 100 + 0.5))
 
+def bad_pct(ev) -> float:
+    """악평이 실제로 깎는 %. 보낸 날이 🐻 베어 마켓이면 1.5배로 저장돼 있어요 (옛 악평은 강도 그대로)."""
+    return ev.get("pct") or ev.get("intensity", 0)
+
+def pct_str(pct) -> str:
+    return f"{pct:g}"  # 3 → "3", 4.5 → "4.5"
+
 def apply_bad_eval(email: str, ev: dict, time_str: str, noti_msg: str):
     """확정된 악평을 주가에 반영합니다. (대기열에서 먼저 꺼낸 요청만 호출)
     반영하는 순간의 주가 기준으로 깎아요. 그래서 주가가 0 밑으로 내려가지 않아요."""
     price = ((db["users"].find_one({"_id": email}, {"profile.price": 1}) or {}).get("profile") or {}).get("price", 0)
-    amount = eval_amount(price, ev["intensity"])
+    amount = eval_amount(price, bad_pct(ev))
     change_price(email, -amount, time_str, noti=[f"{noti_msg} (-{amount:,}p)"])
     # 이 악평으로 처음 나락에 빠졌다면 악평한 사람이 '마지막 타격자' (그 뒤 악평으로는 안 바뀜)
     hitter = ev.get("evaluator_email")
@@ -672,7 +679,7 @@ def hide_anonymous_evaluators(prof: dict) -> dict:
 def apply_defense_loss(agenda: dict, time_str: str):
     """방어 재판 패소: 피고에게 악평을 반영하고, 공격자에게 위자료 1,000p 지급"""
     ev = agenda["associated_eval"]
-    apply_bad_eval(agenda["target_email"], ev, time_str, f"⚖️ [재판 패소] 악평 정당화 판결 확정 (-{ev['intensity']}% 적용): {ev['reason']}")
+    apply_bad_eval(agenda["target_email"], ev, time_str, f"⚖️ [재판 패소] 악평 정당화 판결 확정 (-{pct_str(bad_pct(ev))}% 적용): {ev['reason']}")
     evaluator_email = ev.get("evaluator_email")
     if evaluator_email and evaluator_email != "anonymous@system.com":
         change_price(evaluator_email, 1000, time_str,
@@ -1270,6 +1277,9 @@ def evaluate_user(data: EvalData, authorization: str = Header(None)):
         if anon_used:
             add_stat(data.evaluator_email, "anonUsed")
 
+        # 🐻 베어 마켓이면 악평 1.5배 (나중에 승인·재판으로 적용돼도 보낸 날 기준)
+        bad_actual_pct = data.intensity * (1.5 if event_id == "bear" else 1.0)
+
         # 🔥 무지개 반사(실드) 원자적 차감 → 성공하면 악평 무효
         shield_update = db["users"].update_one(
             {"_id": data.target_email, "profile.shieldCount": {"$gt": 0}},
@@ -1278,7 +1288,7 @@ def evaluate_user(data: EvalData, authorization: str = Header(None)):
         if shield_update.modified_count > 0:
             add_stat(data.target_email, "shieldBlocks")
             remaining = db["users"].find_one({"_id": data.target_email}, {"profile.shieldCount": 1})["profile"].get("shieldCount", 0)
-            push_noti(data.target_email, f"🛡️ [무지개 반사 방어 성공!] {evaluator_name}님이 나에게 악평(-{data.intensity}%)을 날렸지만, 방어권이 자동 사용되어 완벽하게 튕겨냈습니다! (남은 방어권: {remaining}개)")
+            push_noti(data.target_email, f"🛡️ [무지개 반사 방어 성공!] {evaluator_name}님이 나에게 악평(-{pct_str(bad_actual_pct)}%)을 날렸지만, 방어권이 자동 사용되어 완벽하게 튕겨냈습니다! (남은 방어권: {remaining}개)")
             send_push_notification(data.target_email, "🛡️ 무지개 반사 발동!", f"{evaluator_name}님의 악평을 방어했습니다!")
             push_noti(data.evaluator_email, f"💥 [공격 실패] {target['profile']['name']}님이 '무지개 반사'를 사용하여 악평이 무효화되었습니다!")
             count_eval_missions(data)
@@ -1290,6 +1300,7 @@ def evaluate_user(data: EvalData, authorization: str = Header(None)):
             "evaluator_email": data.evaluator_email, 
             "evaluator_name": evaluator_name, 
             "intensity": data.intensity, 
+            "pct": bad_actual_pct,  # 실제로 깎을 % (베어 마켓이면 1.5배)
             "reason": data.reason, 
             "room_code": data.room_code,  # 어느 클럽에서 악평했는지 (상장폐지 투표 클럽 고를 때 씀)
             "timestamp": datetime.utcnow().isoformat() 
@@ -1321,7 +1332,7 @@ def respond_pending_evaluation(data: RespondEvalData, authorization: str = Heade
         if claim.modified_count == 0: return {"status": "error", "message": "이미 처리된 악평입니다."}
 
         apply_bad_eval(email, target_eval, kst_now.strftime("%m.%d %H:%M"),
-                       f"👎 [악평 수락] {target_eval['evaluator_name']}님의 악평(-{target_eval['intensity']}% 적용): {target_eval['reason']}")
+                       f"👎 [악평 수락] {target_eval['evaluator_name']}님의 악평(-{pct_str(bad_pct(target_eval))}% 적용): {target_eval['reason']}")
         return {"status": "success", "message": "악평을 승인하여 주가 변동이 최종 반영되었습니다."}
 
     elif data.action == "defend":
@@ -1357,7 +1368,7 @@ def respond_pending_evaluation(data: RespondEvalData, authorization: str = Heade
         agenda = {
             "id": str(uuid.uuid4()), "creator_email": email, "target_email": email, "target_name": profile.get("name"),
             "type": "defense",
-            "reason": f"[악평 이의제기] {profile.get('name')}님이 {target_eval['evaluator_name']}님의 악평(-{target_eval['intensity']}%)이 부당하다고 이의를 제기했어요.",
+            "reason": f"[악평 이의제기] {profile.get('name')}님이 {target_eval['evaluator_name']}님의 악평(-{pct_str(bad_pct(target_eval))}%)이 부당하다고 이의를 제기했어요.",
             "eval_reason": target_eval.get("reason", ""), "rebuttal": rebuttal,
             "agreeVotes": 0, "disagreeVotes": 0, "votedUsers": [], "status": "active",
             "associated_eval": target_eval, "deposit": 1000,

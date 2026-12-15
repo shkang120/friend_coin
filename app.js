@@ -1155,7 +1155,7 @@ function renderPendingEvals() {
     return `<div style="font-size:13px; font-weight:bold; color:#c62828; margin-bottom:8px;">🚨 대기 중인 악평 ${pend.length}건 <span style="font-weight:normal; color:#8b95a1; font-size:11px;">(24시간 안에 안 고르면 자동 승인돼요)</span></div>` + pend.map(p => {
         const left = p.timestamp ? formatRemaining(new Date(new Date(p.timestamp.endsWith('Z') ? p.timestamp : p.timestamp + 'Z').getTime() + 24 * 3600000).toISOString()) : '';
         return `<div class="info-card" style="border-left:4px solid #ff3b30; background:#fff7f7; text-align:left; font-size:14px; line-height:1.5;">
-            <div><b>👎 ${escapeHtml(p.evaluator_name)}</b>님의 악평 (-${Number(p.intensity) || 0}%)${left ? ` <span style="font-size:11px; color:#8b95a1;">· ${left.replace('곧 정산', '곧 자동 승인')}</span>` : ''}</div>
+            <div><b>👎 ${escapeHtml(p.evaluator_name)}</b>님의 악평 (-${Number(p.pct || p.intensity) || 0}%${p.pct > p.intensity ? ' 🐻' : ''})${left ? ` <span style="font-size:11px; color:#8b95a1;">· ${left.replace('곧 정산', '곧 자동 승인')}</span>` : ''}</div>
             <div style="font-size:13px; color:#4e5968; margin-top:4px;">사유: ${escapeHtml(p.reason)}</div>
             <div style="display:flex; gap:8px; margin-top:12px;">
                 <button onclick="respondPending('${escapeHtml(p.id)}', 'defend')" style="flex:1; padding:8px; background:#f39c12; color:white; border:none; border-radius:8px; font-weight:bold; cursor:pointer; font-size:12px;">⚖️ 이의제기 방어 (1,000p)</button>
