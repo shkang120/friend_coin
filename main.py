@@ -1016,13 +1016,14 @@ def get_user_data(authorization: str = Header(None)):
                 db["system"].update_one({"_id": "global"}, {"$set": {"megaphone": "", "megaphone_time": None}})
 
     daily_event_msg = sys_data.get("daily_event_msg", "") if sys_data else ""
+    daily_event_id = sys_data.get("daily_event_id", "none") if sys_data else "none"  # 화면이 평가 예상 금액에 반영하도록
     champion = bool(top_clubs) and email in top_clubs[0].get("members", [])
     title_catalog = evaluate_titles(email, profile, len(my_rooms), champion)
     noti = (db["users"].find_one({"_id": email}, {"noti": 1}) or {}).get("noti", [])
     return {
         "isNewUser": False, "profile": hide_anonymous_evaluators(profile), "noti": noti, "title_catalog": title_catalog,
         "my_rooms": my_rooms, "global_ranking": global_ranking, "club_ranking": club_ranking, "my_club_ranks": my_club_ranks, "megaphone_msg": megaphone_msg,
-        "daily_event_msg": daily_event_msg # 🔥 이벤트 속보 데이터 추가
+        "daily_event_msg": daily_event_msg, "daily_event_id": daily_event_id,
     }
 
 # 🆕 새로 가입한 사람의 처음 프로필 (시작 주가 20,000p)
