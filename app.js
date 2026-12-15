@@ -1680,7 +1680,40 @@ function finishSetup() {
     if (joinCode) { setTimeout(() => joinExistingRoom(joinCode), 500); }
 }
 
-window.onload = () => { if (!localStorage.getItem('fc_id_token')) { showLoginScreen(); } else { initializeApp(); } };
+// 🌐 카톡·인스타 같은 앱 안의 브라우저(인앱 브라우저)는 구글이 로그인을 막아요 (400 오류).
+//    로그인 전에 알아채서 외부 브라우저(크롬·사파리)로 같은 주소(초대 코드 포함)를 열어 줍니다.
+function openInExternalBrowser() {
+    const ua = navigator.userAgent || '';
+    const url = location.href;
+    if (/KAKAOTALK/i.test(ua)) { location.href = 'kakaotalk://web/openExternal?url=' + encodeURIComponent(url); return true; }
+    if (/Line\//i.test(ua)) { location.href = url + (url.includes('?') ? '&' : '?') + 'openExternalBrowser=1'; return true; }
+    const inApp = /Instagram|FBAN|FBAV|FB_IAB|NAVER\(inapp|DaumApps|everytimeApp|SamsungBrowser\/[^ ]* CrossApp|; wv\)/i.test(ua);
+    if (!inApp) return false;
+    if (/Android/i.test(ua)) {
+        location.href = 'intent://' + url.replace(/^https?:\/\//, '') + '#Intent;scheme=https;package=com.android.chrome;end';
+        return true;
+    }
+    // 아이폰의 다른 앱은 강제로 열 방법이 없어서 안내 화면을 보여줘요
+    document.body.innerHTML = `<div style="min-height:100vh; display:flex; flex-direction:column; justify-content:center; align-items:center; padding:30px; text-align:center; background:#f2f4f6; font-family:sans-serif;">
+        <div style="font-size:50px; margin-bottom:15px;">🧭</div>
+        <h2 style="margin:0 0 12px; color:#333d4b;">Safari에서 열어 주세요</h2>
+        <p style="color:#6b7684; line-height:1.6; margin:0 0 20px;">이 앱 안의 브라우저에서는 구글 로그인이 막혀 있어요.<br>오른쪽 위·아래의 <b>⋯ 메뉴 → "Safari로 열기"</b>를 눌러 주세요.</p>
+        <button id="copy-url-btn" style="padding:14px 24px; border:none; border-radius:12px; background:#3182f6; color:white; font-size:16px; font-weight:bold;">🔗 주소 복사하기</button>
+    </div>`;
+    document.getElementById('copy-url-btn').onclick = () => {
+        (navigator.clipboard ? navigator.clipboard.writeText(url) : Promise.reject()).then(
+            () => alert('주소를 복사했어요! Safari 주소창에 붙여넣어 주세요.'),
+            () => prompt('아래 주소를 복사해서 Safari에 붙여넣어 주세요', url));
+    };
+    return true;
+}
+
+window.onload = () => {
+    if (!localStorage.getItem('fc_id_token')) {
+        if (openInExternalBrowser()) return;
+        showLoginScreen();
+    } else { initializeApp(); }
+};
 
 let myChartInstance = null; let lastChartKey = ''; 
 function drawPriceChart() {
