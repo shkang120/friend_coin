@@ -1687,7 +1687,9 @@ function openInExternalBrowser() {
     const url = location.href;
     if (/KAKAOTALK/i.test(ua)) { location.href = 'kakaotalk://web/openExternal?url=' + encodeURIComponent(url); return true; }
     if (/Line\//i.test(ua)) { location.href = url + (url.includes('?') ? '&' : '?') + 'openExternalBrowser=1'; return true; }
-    const inApp = /Instagram|FBAN|FBAV|FB_IAB|NAVER\(inapp|DaumApps|everytimeApp|SamsungBrowser\/[^ ]* CrossApp|; wv\)/i.test(ua);
+    // 아이폰에서 진짜 Safari·크롬은 주소 정보에 'Safari/'가 붙지만, 앱 안의 브라우저는 대부분 빠져 있어요 (홈 화면 앱은 제외)
+    const iosWebView = /iPhone|iPad|iPod/i.test(ua) && !/Safari\//i.test(ua) && !navigator.standalone;
+    const inApp = iosWebView || /Discord|Instagram|FBAN|FBAV|FB_IAB|NAVER\(inapp|DaumApps|everytimeApp|Twitter|Threads|SamsungBrowser\/[^ ]* CrossApp|; wv\)/i.test(ua);
     if (!inApp) return false;
     if (/Android/i.test(ua)) {
         location.href = 'intent://' + url.replace(/^https?:\/\//, '') + '#Intent;scheme=https;package=com.android.chrome;end';
@@ -1697,7 +1699,7 @@ function openInExternalBrowser() {
     document.body.innerHTML = `<div style="min-height:100vh; display:flex; flex-direction:column; justify-content:center; align-items:center; padding:30px; text-align:center; background:#f2f4f6; font-family:sans-serif;">
         <div style="font-size:50px; margin-bottom:15px;">🧭</div>
         <h2 style="margin:0 0 12px; color:#333d4b;">Safari에서 열어 주세요</h2>
-        <p style="color:#6b7684; line-height:1.6; margin:0 0 20px;">이 앱 안의 브라우저에서는 구글 로그인이 막혀 있어요.<br>오른쪽 위·아래의 <b>⋯ 메뉴 → "Safari로 열기"</b>를 눌러 주세요.</p>
+        <p style="color:#6b7684; line-height:1.6; margin:0 0 20px;">이 앱 안의 브라우저에서는 구글 로그인이 막혀 있어요.<br>화면 위·아래의 <b>⋯ 메뉴, 공유 버튼, 🧭 나침반</b> 중 하나를 눌러<br><b>"Safari로 열기"</b>를 골라 주세요.</p>
         <button id="copy-url-btn" style="padding:14px 24px; border:none; border-radius:12px; background:#3182f6; color:white; font-size:16px; font-weight:bold;">🔗 주소 복사하기</button>
     </div>`;
     document.getElementById('copy-url-btn').onclick = () => {
