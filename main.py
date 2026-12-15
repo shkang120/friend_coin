@@ -30,6 +30,8 @@ load_dotenv()
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # 서버가 시작될 때 스케줄러 태스크 실행
+    try: await asyncio.to_thread(repair_missing_start_price)  # 시작 주가가 빠진 계정 고치기 (한 번만)
+    except Exception as e: print(f"Repair Error: {e}")
     task = asyncio.create_task(run_background_scheduler())
     yield
     # 서버가 종료될 때 태스크 취소
@@ -1023,6 +1025,35 @@ def get_user_data(authorization: str = Header(None)):
         "daily_event_msg": daily_event_msg # 🔥 이벤트 속보 데이터 추가
     }
 
+# 🆕 새로 가입한 사람의 처음 프로필 (시작 주가 20,000p)
+START_PRICE = 20000
+NEW_USER_PROFILE = {
+    "price": START_PRICE, "basePrice": START_PRICE, "maxPrice": START_PRICE, "minPrice": START_PRICE,
+    "status": "active", "goodTickets": 2, "badTickets": 2, "shieldCount": 0, "anonTickets": 0,
+    "priceHistory": [START_PRICE], "timeHistory": ["시작"], "profileTheme": "none", "ownedThemes": ["none"], "badges": [],
+}
+
+def repair_missing_start_price():
+    """2026-07 보안 수정 이후 가입한 사람은 시작 주가 20,000p 없이 0p에서 시작했어요 (basePrice도 없음).
+    그런 계정에 20,000p를 더해 주고, 그래프도 20,000p씩 올려서 고칩니다. basePrice를 채우니 한 번만 실행돼요."""
+    broken = {"profile.name": {"$exists": True}, "profile.basePrice": {"$exists": False}}
+    shifted = {"$map": {"input": {"$ifNull": ["$profile.priceHistory", []]}, "in": {"$add": ["$$this", START_PRICE]}}}
+    new_price = {"$add": [{"$ifNull": ["$profile.price", 0]}, START_PRICE]}
+    for u in db["users"].find(broken, {"_id": 1}):
+        r = db["users"].update_one({"_id": u["_id"], **broken}, [{"$set": {
+            "profile.price": new_price,
+            "profile.basePrice": START_PRICE,
+            "profile.maxPrice": {"$max": [START_PRICE, new_price, {"$max": shifted}]},
+            "profile.minPrice": {"$min": [START_PRICE, new_price, {"$min": shifted}]},
+            "profile.priceHistory": {"$concatArrays": [[START_PRICE], shifted]},
+            "profile.timeHistory": {"$concatArrays": [["시작"], {"$ifNull": ["$profile.timeHistory", []]}]},
+            "profile.narackStartTime": None, "profile.narackLastHitName": None,
+            "profile.narackLastHitEmail": None, "profile.narackHitRooms": [],
+        }}])
+        if r.modified_count:
+            push_noti(u["_id"], "🎁 가입할 때 시작 주가 20,000p가 빠져 있던 오류를 고쳤어요. 20,000p를 더해 드렸어요!")
+            print(f"시작 주가 복구: {u['_id']}")
+
 @app.post("/api/save")
 def save_user_data(data: UserData, authorization: str = Header(None)):
     email = verify_google_token(authorization)
@@ -1069,7 +1100,9 @@ def save_user_data(data: UserData, authorization: str = Header(None)):
         # 신규 가입자는 닉네임이 반드시 있어야 합니다.
         if "profile.name" not in updates:
             return {"status": "error", "message": "닉네임을 설정해 주세요."}
-        db["users"].update_one({"_id": email}, {"$set": updates, "$setOnInsert": {"noti": []}}, upsert=True)
+        # 시작 주가·평가권 같은 처음 값은 서버가 정해요 (화면이 보낸 값은 믿지 않음)
+        start = {f"profile.{k}": v for k, v in NEW_USER_PROFILE.items() if f"profile.{k}" not in updates}
+        db["users"].update_one({"_id": email}, {"$set": updates, "$setOnInsert": {**start, "noti": []}}, upsert=True)
     elif updates:
         # 바뀐 필드만 저장해서, 같은 순간 서버가 올린 포인트·알림을 덮어쓰지 않게 합니다.
         db["users"].update_one({"_id": email}, {"$set": updates})
