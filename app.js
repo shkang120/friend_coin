@@ -140,20 +140,17 @@ function escapeHtml(text) { if (!text) return ""; return text.toString().replace
 function getCurrentTime() { const now = new Date(); return `${String(now.getMonth() + 1).padStart(2, '0')}.${String(now.getDate()).padStart(2, '0')} ${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`; }
 function getFormattedDate(d) { const year = d.getFullYear(); const month = String(d.getMonth() + 1).padStart(2, '0'); const date = String(d.getDate()).padStart(2, '0'); return `${year}-${month}-${date}`; }
 
-function getYesterdayClosePrice(profile) {
-    if (!profile || !profile.priceHistory || !profile.timeHistory || profile.priceHistory.length === 0) return profile.basePrice || 20000;
-    const now = new Date(); const utc = now.getTime() + (now.getTimezoneOffset() * 60000); const kstNow = new Date(utc + (9 * 3600000));
-    const todayStr = String(kstNow.getMonth() + 1).padStart(2, '0') + '.' + String(kstNow.getDate()).padStart(2, '0');
-    let yesterdayPrice = profile.priceHistory[0]; 
-    for (let i = profile.timeHistory.length - 1; i >= 0; i--) { 
-        const timeStr = profile.timeHistory[i]; 
-        if (timeStr === "시작" || (timeStr && !timeStr.startsWith(todayStr))) { 
-            yesterdayPrice = profile.priceHistory[i]; 
-            break; 
-        } 
-    }
-    return yesterdayPrice;
+// 📊 오늘 00시(한국 시간) 주가. 서버가 그날 첫 변동 전에 저장해 둔 값(dayOpenPrice)을 써요.
+//    오늘 날짜로 저장된 게 없으면 오늘은 아직 아무 변동이 없었다는 뜻이라 지금 주가가 곧 00시 주가예요.
+function kstTodayStr() { return new Date(Date.now() + 9 * 3600000).toISOString().slice(0, 10); }
+function getDayOpenPrice(profile) {
+    if (!profile) return 0;
+    if (profile.dayOpenDate === kstTodayStr() && typeof profile.dayOpenPrice === 'number') return profile.dayOpenPrice;
+    return profile.price;
 }
+// 등락률(%)은 소수점 둘째 자리까지 (진짜 주식 앱처럼 +0.02%)
+//    00시 주가가 마이너스였으면 그 크기 기준으로 (예: -200p → 500p는 +350%)
+function changeRateStr(amt, base) { return base !== 0 ? ((amt / Math.abs(base)) * 100).toFixed(2) : '0.00'; }
 
 const defaultProfile = { name: "", profileImage: "", emoji: "👨‍💻", price: 20000, basePrice: 20000, maxPrice: 20000, status: 'active', goodTickets: 2, badTickets: 2, lastDailyAttendance: null, weeklyTicketsClaimed: false, lastDailyAdBonus: null, lastAdTicketMonday: null, badges: [], stats: { goodGiven: 0, badGiven: 0, trialCount: 0 }, nameColor: "#333d4b", priceHistory: [], timeHistory: [], pending_evals: [], defense_count: 0, defense_month: "", roomAliases: {}, shieldCount: 0, anonTickets: 0, profileTheme: 'none', ownedThemes: ['none'] };
 let myProfile = null; let myNotifications = []; let myRooms = []; let globalRanking = []; let clubRanking = []; let myClubRanks = []; let rankingTab = 'user'; let currentRoomCode = null; let currentAdRewardType = null; let adInterval = null; let currentSelectedFriend = null; let evalState = { type: null, intensity: null, p1: 0, p2: 0, p3: 0 }; let calYear = new Date().getFullYear(); let calMonth = new Date().getMonth(); let calSelectedDate = getFormattedDate(new Date());
@@ -555,7 +552,7 @@ function renderHome() {
             const isMe = f.email === myEmail; const isDelisted = f.status === 'delisted'; 
             const clickEvent = !isMe ? `onclick="openFriendDetail('${f.email}')"` : ""; 
             const cardStyle = isDelisted ? "background: #f2f2f2; opacity: 0.6; cursor:pointer;" : (isMe ? "background: #f0f8ff; border: 1px solid #cce5ff;" : "cursor: pointer; transition: 0.2s; box-shadow:0 2px 4px rgba(0,0,0,0.05);"); 
-            const yPrice = getYesterdayClosePrice(f); const cAmt = f.price - yPrice; const cRate = yPrice > 0 ? ((cAmt / yPrice) * 100).toFixed(1) : 0; 
+            const yPrice = getDayOpenPrice(f); const cAmt = f.price - yPrice; const cRate = changeRateStr(cAmt, yPrice); 
             const cColor = cAmt > 0 ? '#ff3b30' : (cAmt < 0 ? '#3182f6' : '#8b95a1'); const cSign = cAmt > 0 ? '+' : '';
             
             const delistedLabel = `<span style="color:#ff3b30; font-size:12px; font-weight:bold; margin-left:4px; display:inline-flex; align-items:center; gap:2px;">💀 상장폐지</span>`;
@@ -809,7 +806,7 @@ const VOTE_LABELS = {
 function renderProfile() {
     const container = document.getElementById('my-profile-info'); if(!container || !myProfile) return;
     const isDelisted = myProfile.status === 'delisted'; 
-    const yesterdayPrice = getYesterdayClosePrice(myProfile); const changeAmount = myProfile.price - yesterdayPrice; const changeRate = yesterdayPrice > 0 ? ((changeAmount / yesterdayPrice) * 100).toFixed(1) : 0;
+    const yesterdayPrice = getDayOpenPrice(myProfile); const changeAmount = myProfile.price - yesterdayPrice; const changeRate = changeRateStr(changeAmount, yesterdayPrice);
     const colorClass = changeAmount > 0 ? '#ff3b30' : (changeAmount < 0 ? '#3182f6' : '#8b95a1'); const sign = changeAmount > 0 ? '+' : '';
     
     // 🔥 프론트엔드 한국 시간(KST) 동기화 및 변수명 중복 에러 해결 완료!
@@ -1081,9 +1078,9 @@ function renderRanking() {
         // 기존 등락률 및 사용자 정보 로직 유지
         const isMe = p.name === myProfile.name;
         const bg = isMe ? "background:#f0f8ff;" : "";
-        const yPrice = getYesterdayClosePrice(p);
+        const yPrice = getDayOpenPrice(p);
         const cAmt = p.price - yPrice;
-        const cRate = yPrice > 0 ? ((cAmt / yPrice) * 100).toFixed(1) : 0;
+        const cRate = changeRateStr(cAmt, yPrice);
         const cColor = cAmt > 0 ? '#ff3b30' : (cAmt < 0 ? '#3182f6' : '#8b95a1');
         const cSign = cAmt > 0 ? '+' : '';
         const displayTitle = p.equippedTitle ? getTitleHtml(p.equippedTitle) : '';
@@ -1256,7 +1253,7 @@ function openFriendDetail(friendEmail) {
     if (friend.status === 'delisted') { proposeRevival(friend.email, friend.name); return; }
     let modal = document.getElementById('eval-modal'); if(!modal) { modal = document.createElement('div'); modal.id = 'eval-modal'; modal.style.cssText = "position:fixed; top:0; left:0; width:100%; height:100%; background:rgba(0,0,0,0.5); z-index:9999; display:none; justify-content:center; align-items:center;"; document.body.appendChild(modal); }
     const evalPts = pct => Math.round(Math.max(friend.price, 0) * pct / 100); evalState.p1 = evalPts(1); evalState.p2 = evalPts(2); evalState.p3 = evalPts(3);  // 서버와 같은 계산: 그때의 주가 × %, 반올림 evalState.type = null; evalState.intensity = null;
-    const yPrice = getYesterdayClosePrice(friend); const cAmt = friend.price - yPrice; const cRate = yPrice > 0 ? ((cAmt / yPrice) * 100).toFixed(1) : 0; const cColor = cAmt > 0 ? '#ff3b30' : (cAmt < 0 ? '#3182f6' : '#8b95a1'); const cSign = cAmt > 0 ? '+' : '';
+    const yPrice = getDayOpenPrice(friend); const cAmt = friend.price - yPrice; const cRate = changeRateStr(cAmt, yPrice); const cColor = cAmt > 0 ? '#ff3b30' : (cAmt < 0 ? '#3182f6' : '#8b95a1'); const cSign = cAmt > 0 ? '+' : '';
 
     modal.innerHTML = `
         <div style="background:white; padding:30px 25px; border-radius:20px; width:85%; max-width:340px; text-align:center; box-shadow: 0 10px 25px rgba(0,0,0,0.2); max-height:90vh; overflow-y:auto;">
