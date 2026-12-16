@@ -188,12 +188,23 @@ function getAvatarHtml(person, size = 'small') {
     return `<div class="${themeClass}" style="width:${sizePx}; height:${sizePx}; border-radius:${radius}; filter:${filter}; display:inline-block; vertical-align:middle; background:white; ${themeClass ? '' : 'box-shadow: 0 2px 8px rgba(0,0,0,0.1);'}">${inner}</div>`;
 }
 
+// 📰 오늘의 이벤트 (서버가 매일 뽑음). 평가 배수는 서버 계산과 같아요: 👼 천사의 날 호평 1.5배, 🐻 베어 마켓 악평 1.5배
+let dailyEvent = { id: 'none', msg: '' };
+const EVENT_STYLE = { bull: ['#fff4e5', '#e67700'], bear: ['#eaf2ff', '#1c64d9'], angel: ['#fff0f3', '#e03158'], none: ['#f2f4f6', '#6b7684'] };
+function evalMultiplier(type) { return (type === 'good' && dailyEvent.id === 'angel') || (type === 'bad' && dailyEvent.id === 'bear') ? 1.5 : 1; }
+function dailyEventBannerHtml() {
+    if (!dailyEvent.msg) return '';
+    const [bg, fg] = EVENT_STYLE[dailyEvent.id] || EVENT_STYLE.none;
+    return `<div style="background:${bg}; color:${fg}; padding:12px 14px; border-radius:12px; margin-bottom:16px; font-size:13px; font-weight:bold; line-height:1.5;">📰 오늘의 이벤트<br><span style="font-weight:normal;">${escapeHtml(dailyEvent.msg)}</span></div>`;
+}
+
 function updateTicker() { 
     const tickerEl = document.getElementById('ticker-text'); 
     if(!tickerEl || !myProfile || globalRanking.length === 0) return; 
     const rankText = `👑 전국 1위: ${escapeHtml(globalRanking[0].name)} (${Math.floor(globalRanking[0].price||0).toLocaleString()}p)`; 
     const megaText = globalMegaphone ? `&nbsp;&nbsp;&nbsp;&nbsp; | &nbsp;&nbsp;&nbsp;&nbsp; 📢 ${escapeHtml(globalMegaphone)}` : `&nbsp;&nbsp;&nbsp;&nbsp; | &nbsp;&nbsp;&nbsp;&nbsp; 🔔 [공지] 아이템 상점 오픈! 무지개 반사로 악평을 방어하세요!`; 
-    tickerEl.innerHTML = `[글로벌 시황] ${rankText}${megaText}`; 
+    const eventText = dailyEvent.msg ? `${escapeHtml(dailyEvent.msg)}&nbsp;&nbsp;&nbsp;&nbsp; | &nbsp;&nbsp;&nbsp;&nbsp; ` : '';
+    tickerEl.innerHTML = `[글로벌 시황] ${eventText}${rankText}${megaText}`; 
 }
 
 function saveData() {
@@ -433,7 +444,7 @@ function renderHome() {
     const list = document.getElementById('friend-list'); if(!list) return;
     
     if (!currentRoomCode) { 
-        let html = `
+        let html = dailyEventBannerHtml() + `
             <div style="display:flex; gap:10px; margin-bottom:20px;">
                 <button onclick="createNewRoom()" style="flex:1; padding:15px; background:#333d4b; color:white; border-radius:12px; font-weight:bold; border:none; cursor:pointer; box-shadow:0 4px 6px rgba(0,0,0,0.1); display:flex; align-items:center; justify-content:center; gap:6px;">
                     <span style="font-size:18px;">➕</span> 새 클럽 개설
@@ -1275,6 +1286,7 @@ function openFriendDetail(friendEmail) {
             
             <div id="eval-intensity-section" style="text-align:left; margin-bottom:15px; display:none;">
                 <div style="font-weight:bold; margin-bottom:8px; font-size:13px; color:#4e5968;">2. 변동폭 선택</div>
+                <div id="eval-event-note" style="display:none; font-size:12px; font-weight:bold; color:#e03158; margin-bottom:8px;"></div>
                 <div style="display:flex; gap:8px;">
                     <button id="eval-int-1" onclick="selectEvalIntensity(1)" style="flex:1; padding:10px; border:1px solid #e5e8eb; background:white; border-radius:8px; font-weight:bold; cursor:pointer; transition:0.2s;"><span id="eval-int-1-pct">1%</span><br><span id="eval-int-1-pts" style="font-size:10px; font-weight:normal; color:#8b95a1;"></span></button>
                     <button id="eval-int-2" onclick="selectEvalIntensity(2)" style="flex:1; padding:10px; border:1px solid #e5e8eb; background:white; border-radius:8px; font-weight:bold; cursor:pointer; transition:0.2s;"><span id="eval-int-2-pct">2%</span><br><span id="eval-int-2-pts" style="font-size:10px; font-weight:normal; color:#8b95a1;"></span></button>
@@ -1338,6 +1350,21 @@ window.kickUser = async function(targetEmail, targetName) {
     } catch(e) { alert("통신 오류"); } finally { hideLoading(); }
 }
 
+// 변동폭 버튼에 실제 %와 예상 금액 표시 (서버와 같은 계산: 그때의 주가 × % × 오늘 이벤트 배수, 반올림)
+function showEvalPreview(sign) {
+    const mult = evalMultiplier(evalState.type);
+    [1, 2, 3].forEach(i => {
+        const pct = i * mult;
+        document.getElementById(`eval-int-${i}-pct`).textContent = `${sign}${pct}%`;
+        document.getElementById(`eval-int-${i}-pts`).textContent = `${sign}${Math.round(Math.max(currentSelectedFriend.price, 0) * pct / 100).toLocaleString()}p`;
+    });
+    const note = document.getElementById('eval-event-note');
+    if (note) {
+        note.style.display = mult > 1 ? 'block' : 'none';
+        note.style.color = evalState.type === 'good' ? '#e03158' : '#1c64d9';
+        note.textContent = evalState.type === 'good' ? '👼 오늘은 천사의 날! 호평이 1.5배로 올라가요' : '🐻 오늘은 베어 마켓! 악평이 1.5배로 깎여요';
+    }
+}
 function selectEvalType(type) { 
     evalState.type = type; evalState.intensity = null; 
     const goodBtn = document.getElementById('eval-type-good'); const badBtn = document.getElementById('eval-type-bad'); const intSec = document.getElementById('eval-intensity-section'); 
@@ -1345,11 +1372,11 @@ function selectEvalType(type) {
 
     if (type === 'good') { 
         goodBtn.style.background = '#ff3b30'; goodBtn.style.color = 'white'; goodBtn.innerHTML = `👍 호평하기`; badBtn.innerHTML = `👎 악평하기`;
-        document.getElementById('eval-int-1-pct').textContent = '+1%'; document.getElementById('eval-int-2-pct').textContent = '+2%'; document.getElementById('eval-int-3-pct').textContent = '+3%'; document.getElementById('eval-int-1-pts').textContent = `+${evalState.p1.toLocaleString()}p`; document.getElementById('eval-int-2-pts').textContent = `+${evalState.p2.toLocaleString()}p`; document.getElementById('eval-int-3-pts').textContent = `+${evalState.p3.toLocaleString()}p`; 
+        showEvalPreview('+'); 
         const sec = document.getElementById('anon-section'); if(sec) { sec.style.display = 'none'; document.getElementById('use-anon-ticket').checked = false; }
     } else { 
         badBtn.style.background = '#3182f6'; badBtn.style.color = 'white'; badBtn.innerHTML = `👎 악평하기`; goodBtn.innerHTML = `👍 호평하기`;
-        document.getElementById('eval-int-1-pct').textContent = '-1%'; document.getElementById('eval-int-2-pct').textContent = '-2%'; document.getElementById('eval-int-3-pct').textContent = '-3%'; document.getElementById('eval-int-1-pts').textContent = `-${evalState.p1.toLocaleString()}p`; document.getElementById('eval-int-2-pts').textContent = `-${evalState.p2.toLocaleString()}p`; document.getElementById('eval-int-3-pts').textContent = `-${evalState.p3.toLocaleString()}p`; 
+        showEvalPreview('-'); 
         if (myProfile.anonTickets > 0) { document.getElementById('anon-section').style.display = 'block'; }
     } 
     intSec.style.display = 'block'; 
@@ -1370,7 +1397,7 @@ async function submitEvaluation(evalType, intensity) {
     const isAnonymous = anonCheckbox && anonCheckbox.checked;
 
     if (evalType === 'bad') {
-        const dropAmount = Math.round(Math.max(currentSelectedFriend.price, 0) * intensity / 100);  // 그때의 주가 기준
+        const dropAmount = Math.round(Math.max(currentSelectedFriend.price, 0) * intensity * evalMultiplier('bad') / 100);  // 그때의 주가 × 오늘 이벤트 배수
         const expectedPrice = currentSelectedFriend.price - dropAmount;
         const maxPrice = currentSelectedFriend.maxPrice || 20000;
         if (expectedPrice <= maxPrice * 0.3) {
@@ -1612,7 +1639,7 @@ async function handleCredentialResponse(response) {
         if (loginIntent === 'login' && serverData.isNewUser) { alert("가입 정보가 없습니다. 새로 시작하기를 이용해 주세요."); localStorage.clear(); location.reload(); return; }
         myEmail = tempEmail;
         if (serverData.isNewUser) { showNicknameSetupScreen(responsePayload.picture); } 
-        else { myProfile = serverData.profile; myUsername = myProfile.name; localStorage.setItem('fc_username', myUsername); myNotifications = serverData.noti || []; myRooms = serverData.my_rooms || []; globalRanking = serverData.global_ranking || []; clubRanking = serverData.club_ranking || []; myClubRanks = serverData.my_club_ranks || []; titleCatalog = serverData.title_catalog || []; globalMegaphone = serverData.megaphone_msg || ""; if(overlay) overlay.remove(); finishSetup(); }
+        else { myProfile = serverData.profile; myUsername = myProfile.name; localStorage.setItem('fc_username', myUsername); myNotifications = serverData.noti || []; myRooms = serverData.my_rooms || []; globalRanking = serverData.global_ranking || []; clubRanking = serverData.club_ranking || []; myClubRanks = serverData.my_club_ranks || []; titleCatalog = serverData.title_catalog || []; globalMegaphone = serverData.megaphone_msg || ""; dailyEvent = { id: serverData.daily_event_id || "none", msg: serverData.daily_event_msg || "" }; if(overlay) overlay.remove(); finishSetup(); }
     } catch(err) { alert("연결 실패"); localStorage.clear(); location.reload(); }
 }
 function handleLogout() { localStorage.clear(); location.reload(); }
@@ -1627,7 +1654,7 @@ async function initializeApp() {
         const serverResponse = await fetch(`${BACKEND_URL}/api/data?t=${new Date().getTime()}`, { headers: { "Authorization": `Bearer ${token}`, "Cache-Control": "no-cache" } }); 
         const serverData = await serverResponse.json(); 
         if (serverData.status === 'unauthenticated' || serverData.isNewUser) { showLoginScreen(); return; } 
-        myProfile = serverData.profile; myEmail = localStorage.getItem('fc_email'); myUsername = myProfile.name; myNotifications = serverData.noti || []; myRooms = serverData.my_rooms || []; globalRanking = serverData.global_ranking || []; clubRanking = serverData.club_ranking || []; myClubRanks = serverData.my_club_ranks || []; titleCatalog = serverData.title_catalog || []; globalMegaphone = serverData.megaphone_msg || "";
+        myProfile = serverData.profile; myEmail = localStorage.getItem('fc_email'); myUsername = myProfile.name; myNotifications = serverData.noti || []; myRooms = serverData.my_rooms || []; globalRanking = serverData.global_ranking || []; clubRanking = serverData.club_ranking || []; myClubRanks = serverData.my_club_ranks || []; titleCatalog = serverData.title_catalog || []; globalMegaphone = serverData.megaphone_msg || ""; dailyEvent = { id: serverData.daily_event_id || "none", msg: serverData.daily_event_msg || "" };
         const overlay = document.getElementById('login-overlay'); if(overlay) overlay.remove(); finishSetup();
     } catch(err) { console.error(err); alert("서버 연결에 실패했습니다."); } finally { hideLoading(); }
 }
@@ -1643,7 +1670,7 @@ async function forceSync() {
         lastSyncText = text; lastSyncRender = Date.now();
         const data = JSON.parse(text);
         if(data.status === 'unauthenticated' || data.isNewUser) { isSyncing = false; return; }
-        myProfile = data.profile; myNotifications = data.noti || []; myRooms = data.my_rooms || []; globalRanking = data.global_ranking || []; clubRanking = data.club_ranking || []; myClubRanks = data.my_club_ranks || []; titleCatalog = data.title_catalog || []; globalMegaphone = data.megaphone_msg || "";
+        myProfile = data.profile; myNotifications = data.noti || []; myRooms = data.my_rooms || []; globalRanking = data.global_ranking || []; clubRanking = data.club_ranking || []; myClubRanks = data.my_club_ranks || []; titleCatalog = data.title_catalog || []; globalMegaphone = data.megaphone_msg || ""; dailyEvent = { id: data.daily_event_id || "none", msg: data.daily_event_msg || "" };
         const activeView = document.querySelector('.view-active');
         if(activeView) {
             const chatInput = document.getElementById('chat-input'); const isChatFocused = chatInput && document.activeElement === chatInput; const currentChatText = chatInput ? chatInput.value : '';
