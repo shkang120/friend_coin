@@ -213,6 +213,33 @@ function saveData() {
     fetch(`${BACKEND_URL}/api/save`, { method: "POST", headers: { "Content-Type": "application/json", "Authorization": `Bearer ${localStorage.getItem('fc_id_token')}` }, body: JSON.stringify({ profile: myProfile, noti: myNotifications }) }).catch(err => console.error(err)); 
 }
 
+// 🔔 안 읽은 알림: 서버가 세어 준 수(noti_unread) + 대기 중인 악평 수를 하단 '알림' 탭에 빨간 동그라미로
+let notiUnread = 0;        // 아직 안 본 알림 수
+let notiHighlight = 0;     // 알림 탭에서 'NEW'로 표시할 맨 위 알림 수
+let notiSeenAt = 0;        // 마지막으로 '읽음' 처리가 끝난 시각 (요청 중이면 Infinity)
+function readNotiState(d, fetchStart = Date.now()) {
+    if (!d || d.isNewUser || d.status === 'unauthenticated') return;
+    // '읽음' 처리 전에 출발한 응답이면 옛날 숫자라서 무시해요
+    let unread = fetchStart < notiSeenAt ? 0 : (Number(d.noti_unread) || 0);
+    const onNotiTab = document.querySelector('#noti-view.view-active');
+    if (onNotiTab && unread > 0) { notiHighlight += unread; unread = 0; markNotiSeen(); }
+    notiUnread = unread;
+    updateNotiBadge(((d.profile && d.profile.pending_evals) || []).length);
+}
+function updateNotiBadge(pendingCount) {
+    const badge = document.getElementById('noti-badge'); if (!badge) return;
+    if (pendingCount === undefined) pendingCount = ((myProfile && myProfile.pending_evals) || []).length;
+    const total = notiUnread + pendingCount;
+    badge.style.display = total > 0 ? 'block' : 'none';
+    badge.textContent = total > 99 ? '99+' : String(total);
+}
+function markNotiSeen() {
+    notiSeenAt = Infinity;
+    fetch(`${BACKEND_URL}/api/noti/seen`, { method: 'POST', headers: { 'Authorization': `Bearer ${localStorage.getItem('fc_id_token')}` } })
+        .catch(err => console.error(err))
+        .finally(() => { notiSeenAt = Date.now(); });
+}
+
 function updateNavIcons() {
     const navItems = document.querySelectorAll('.nav-item');
     const icons = { 'home': '📈', 'meeting': '⚖️', 'ranking': '🏆', 'noti': '🔔', 'profile': '👤' };
@@ -240,7 +267,16 @@ function switchTab(tabName) {
     if (tabName === 'home') renderHome(); 
     if (tabName === 'meeting') renderMeeting(); 
     if (tabName === 'ranking') renderRanking(); 
-    if (tabName === 'noti') renderNoti(); 
+    if (tabName === 'noti') {
+        if (!document.querySelector('#noti-view.view-active.was-open')) notiHighlight = notiUnread;
+        targetView.classList.add('was-open');
+        if (notiUnread > 0) markNotiSeen();
+        notiUnread = 0; updateNotiBadge();
+        renderNoti();
+    } else {
+        const nv = document.getElementById('noti-view'); if (nv) nv.classList.remove('was-open');
+        notiHighlight = 0;
+    }
     if (tabName === 'profile') renderProfile();
     forceSync();
 }
@@ -1098,18 +1134,20 @@ function renderRanking() {
 
         // 2. hot-ranker 클래스를 1위에게만 적용
         return `
-            <div class="ranking-card ${isHot ? 'hot-ranker' : ''}" style="display: flex; justify-content: space-between; align-items: center; padding: 12px 10px; border-bottom: 1px solid #f9fafb; border-radius:8px; ${bg}">
-                <div style="display: flex; align-items: center; font-size: 15px; font-weight: bold;">
-                    <span style="font-size: 20px; margin-right: 10px; width:24px; text-align:center; display:inline-flex; align-items:center; justify-content:center;">${rankIcon}</span>
-                    ${getAvatarHtml(p, 'small')}
-                    <span style="margin-left:10px;">${displayTitle}</span>
-                    <span style="color: ${safeColor(p.nameColor)};">${escapeHtml(p.name)}</span> 
-                    ${isMe ? '<span style="font-size:11px; background:#3182f6; color:white; padding:2px 6px; border-radius:4px; margin-left:4px;">나</span>' : ''}
-                    ${isHot ? '<span style="margin-left:5px;">🚀</span>' : ''}
+            <div class="ranking-card ${isHot ? 'hot-ranker' : ''}" style="display: flex; align-items: center; gap: 10px; padding: 12px 10px; border-bottom: 1px solid #f9fafb; border-radius:8px; ${bg}">
+                <span style="font-size: 20px; width:24px; flex-shrink:0; text-align:center; display:inline-flex; align-items:center; justify-content:center;">${rankIcon}</span>
+                <span style="flex-shrink:0; display:inline-flex;">${getAvatarHtml(p, 'small')}</span>
+                <div style="flex:1; min-width:0;">
+                    ${displayTitle ? `<div style="white-space:nowrap; overflow:hidden; text-overflow:ellipsis; line-height:1.3;">${displayTitle}</div>` : ''}
+                    <div style="display:flex; align-items:center; gap:4px; min-width:0; font-size: 15px; font-weight: bold;">
+                        <span style="color: ${safeColor(p.nameColor)}; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${escapeHtml(p.name)}</span>
+                        ${isMe ? '<span style="flex-shrink:0; font-size:11px; background:#3182f6; color:white; padding:2px 6px; border-radius:4px;">나</span>' : ''}
+                        ${isHot ? '<span style="flex-shrink:0;">🚀</span>' : ''}
+                    </div>
                 </div>
-                <div style="text-align: right; font-weight: bold; color: #333d4b;">
-                    ${Math.floor(p.price||0).toLocaleString()} p<br>
-                    <span style="font-size:10px; color:${cColor}; font-weight:normal;">${cSign}${Math.floor(cAmt).toLocaleString()} (${cSign}${cRate}%)</span>
+                <div style="flex-shrink:0; text-align: right; font-weight: bold; color: #333d4b; white-space:nowrap;">
+                    <div style="font-size:15px;">${Math.floor(p.price||0).toLocaleString()}p</div>
+                    <div style="font-size:11px; color:${cColor}; font-weight:normal;">${cSign}${Math.floor(cAmt).toLocaleString()} (${cSign}${cRate}%)</div>
                 </div>
             </div>
         `;
@@ -1183,12 +1221,14 @@ function renderNoti() {
         list.innerHTML = pendingHtml + (pendingHtml ? '' : `<div style="text-align:center; padding:50px 20px; color:#8b95a1; background:#f9fafb; border-radius:16px;">수신된 평판 알림이 없습니다.</div>`);
         return;
     }
-    list.innerHTML = pendingHtml + myNotifications.map(n => {
-        let cardStyle = "background:white;";
+    list.innerHTML = pendingHtml + myNotifications.map((n, i) => {
+        const isNew = i < notiHighlight;
+        let cardStyle = isNew ? "background:#fffdf2;" : "background:white;";
         if (n.includes('👍 [호평]')) cardStyle = "border-left: 4px solid #ff3b30;";
         else if (n.includes('🛡️ [무지개')) cardStyle = "border-left: 4px solid #34c759; background:#f4fbf7;";
         else if (n.includes('⏳ [자동 수락]') || n.includes('👎 [악평')) cardStyle = "border-left: 4px solid #3182f6;";
-        return `<div class="info-card" style="${cardStyle} text-align:left; font-size:14px; line-height:1.5;">${escapeHtml(n)}</div>`;
+        const newTag = isNew ? '<span style="display:inline-block; background:#ff3b30; color:white; font-size:10px; font-weight:bold; padding:1px 6px; border-radius:8px; margin-right:6px; vertical-align:middle;">NEW</span>' : '';
+        return `<div class="info-card" style="${cardStyle} text-align:left; font-size:14px; line-height:1.5;">${newTag}${escapeHtml(n)}</div>`;
     }).join('');
 }
 
@@ -1636,6 +1676,7 @@ async function handleCredentialResponse(response) {
     try {
         const serverResponse = await fetch(`${BACKEND_URL}/api/data?t=${new Date().getTime()}`, { headers: { "Authorization": `Bearer ${idToken}`, "Cache-Control": "no-cache" } }); 
         const serverData = await serverResponse.json();
+        readNotiState(serverData);
         if (loginIntent === 'login' && serverData.isNewUser) { alert("가입 정보가 없습니다. 새로 시작하기를 이용해 주세요."); localStorage.clear(); location.reload(); return; }
         myEmail = tempEmail;
         if (serverData.isNewUser) { showNicknameSetupScreen(responsePayload.picture); } 
@@ -1653,6 +1694,7 @@ async function initializeApp() {
         showLoading();
         const serverResponse = await fetch(`${BACKEND_URL}/api/data?t=${new Date().getTime()}`, { headers: { "Authorization": `Bearer ${token}`, "Cache-Control": "no-cache" } }); 
         const serverData = await serverResponse.json(); 
+        readNotiState(serverData);
         if (serverData.status === 'unauthenticated' || serverData.isNewUser) { showLoginScreen(); return; } 
         myProfile = serverData.profile; myEmail = localStorage.getItem('fc_email'); myUsername = myProfile.name; myNotifications = serverData.noti || []; myRooms = serverData.my_rooms || []; globalRanking = serverData.global_ranking || []; clubRanking = serverData.club_ranking || []; myClubRanks = serverData.my_club_ranks || []; titleCatalog = serverData.title_catalog || []; globalMegaphone = serverData.megaphone_msg || ""; dailyEvent = { id: serverData.daily_event_id || "none", msg: serverData.daily_event_msg || "" };
         const overlay = document.getElementById('login-overlay'); if(overlay) overlay.remove(); finishSetup();
@@ -1662,6 +1704,7 @@ async function initializeApp() {
 async function forceSync() {
     if (!localStorage.getItem('fc_id_token') || isSyncing) return;
     isSyncing = true;
+    const fetchStart = Date.now();
     try {
         const res = await fetch(`${BACKEND_URL}/api/data?t=${new Date().getTime()}`, { headers: { "Authorization": `Bearer ${localStorage.getItem('fc_id_token')}`, "Cache-Control": "no-cache" } });
         const text = await res.text();
@@ -1669,6 +1712,7 @@ async function forceSync() {
         if (text === lastSyncText && Date.now() - lastSyncRender < 60000) { isSyncing = false; return; }
         lastSyncText = text; lastSyncRender = Date.now();
         const data = JSON.parse(text);
+        readNotiState(data, fetchStart);
         if(data.status === 'unauthenticated' || data.isNewUser) { isSyncing = false; return; }
         myProfile = data.profile; myNotifications = data.noti || []; myRooms = data.my_rooms || []; globalRanking = data.global_ranking || []; clubRanking = data.club_ranking || []; myClubRanks = data.my_club_ranks || []; titleCatalog = data.title_catalog || []; globalMegaphone = data.megaphone_msg || ""; dailyEvent = { id: data.daily_event_id || "none", msg: data.daily_event_msg || "" };
         const activeView = document.querySelector('.view-active');
