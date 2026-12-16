@@ -106,10 +106,23 @@ function getTitleHtml(titleName) {
     const tier = TITLE_TIER[data.tier] || TITLE_TIER.basic;
     const effectClass = tier.cls;
 
-    // 🔥 폰트 크기를 11px로 작게 고정하고, 이모티콘은 살짝 크게(12px) 조절하여 귀엽게 배치합니다.
-    return `<span class="badge-title ${effectClass}" style="color: ${data.color}; font-weight: ${tier.bold ? 'bold' : 'normal'}; margin-right: 4px; font-size: 14px; align-items: center;">
-        <span style="font-size: 14px; margin-right: 2px;">${data.icon}</span> [${escapeHtml(titleName)}]
-    </span>`;
+    // 🏷️ 작은 알약(칩) 모양: 칭호 색을 연하게 깐 배경 + 같은 색 글자 (글자는 살짝 어둡게 해서 노란색도 잘 읽히게)
+    const c = data.color;
+    return `<span class="badge-title ${effectClass}" style="color:${c}; color:color-mix(in srgb, ${c} 80%, black); background:${c}1f; border:1px solid ${c}${tier.bold ? '66' : '33'}; font-weight:${tier.bold ? 'bold' : 'normal'};"><span class="badge-title-icon">${data.icon}</span><span class="badge-title-text">${escapeHtml(titleName)}</span></span>`;
+}
+
+// 💰 큰 숫자는 줄여서: 1억 이상이면 1.23억 (그 아래는 106,386처럼 그대로)
+function formatPoints(n) {
+    n = Math.floor(n || 0);
+    if (Math.abs(n) >= 100000000) return `${parseFloat((n / 100000000).toFixed(2))}억`;
+    return n.toLocaleString();
+}
+// 📉 등락 금액은 더 짧게: 1만 이상이면 2,345.7만 / 1억 이상이면 1.23억
+function formatChange(n) {
+    n = Math.floor(n || 0);
+    if (Math.abs(n) >= 100000000) return formatPoints(n);
+    if (Math.abs(n) >= 10000) return `${parseFloat((n / 10000).toFixed(1)).toLocaleString()}만`;
+    return n.toLocaleString();
 }
 
 // 🔥 애니메이션 효과 실현부 (폭죽 및 흔들림)
@@ -603,24 +616,25 @@ function renderHome() {
             const cColor = cAmt > 0 ? '#ff3b30' : (cAmt < 0 ? '#3182f6' : '#8b95a1'); const cSign = cAmt > 0 ? '+' : '';
             
             const delistedLabel = `<span style="color:#ff3b30; font-size:12px; font-weight:bold; margin-left:4px; display:inline-flex; align-items:center; gap:2px;">💀 상장폐지</span>`;
-            const priceHtml = isDelisted ? '-' : `${Math.floor(f.price || 0).toLocaleString()} p<br><span style="font-size:11px; color:${cColor}; font-weight:normal;">${cSign}${Math.floor(cAmt).toLocaleString()}p (${cSign}${cRate}%)</span>`;
+            const priceHtml = isDelisted ? '-' : `${formatPoints(f.price)}p<br><span style="font-size:11px; color:${cColor}; font-weight:normal;">${cSign}${formatChange(cAmt)}p (${cSign}${cRate}%)</span>`;
             
             // 🔥 수정된 부분: 통합 칭호 시스템 적용 및 불필요한 흔적 제거
             const displayTitle = f.equippedTitle ? getTitleHtml(f.equippedTitle) : '';
 
             return `
                 <div class="info-card" style="display: flex; justify-content: space-between; align-items: center; ${cardStyle}" ${clickEvent}>
-                    <div style="display: flex; align-items: center; gap: 15px;">
-                        ${getAvatarHtml(f, 'small')}
-                        <div>
-                            <div style="font-size: 16px; font-weight: bold; text-align:left;">
-                                ${displayTitle}<span style="color: ${safeColor(f.nameColor)};">${escapeHtml(f.name)}</span> 
-                                ${isMe ? '<span style="font-size:11px; background:#3182f6; color:white; padding:2px 6px; border-radius:4px; margin-left:4px;">나</span>' : ''} 
-                                ${isDelisted ? delistedLabel : ''}
+                    <div style="display: flex; align-items: center; gap: 15px; flex:1; min-width:0;">
+                        <span style="flex-shrink:0; display:inline-flex;">${getAvatarHtml(f, 'small')}</span>
+                        <div style="flex:1; min-width:0; text-align:left;">
+                            ${displayTitle ? `<div style="display:flex; min-width:0; margin-bottom:3px;">${displayTitle}</div>` : ''}
+                            <div style="display:flex; align-items:center; gap:4px; min-width:0; font-size: 16px; font-weight: bold;">
+                                <span style="color: ${safeColor(f.nameColor)}; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${escapeHtml(f.name)}</span>
+                                ${isMe ? '<span style="flex-shrink:0; font-size:11px; background:#3182f6; color:white; padding:2px 6px; border-radius:4px;">나</span>' : ''}
+                                ${isDelisted ? delistedLabel.replace('display:inline-flex', 'flex-shrink:0; display:inline-flex') : ''}
                             </div>
                         </div>
                     </div>
-                    <div style="text-align: right; font-size: 16px; font-weight: bold; color: #333d4b;">${priceHtml}</div>
+                    <div class="num" style="flex-shrink:0; margin-left:10px; white-space:nowrap; text-align: right; font-size: 16px; font-weight: bold; color: #333d4b;">${priceHtml}</div>
                 </div>
             `;
             
@@ -1138,16 +1152,16 @@ function renderRanking() {
                 <span style="font-size: 20px; width:24px; flex-shrink:0; text-align:center; display:inline-flex; align-items:center; justify-content:center;">${rankIcon}</span>
                 <span style="flex-shrink:0; display:inline-flex;">${getAvatarHtml(p, 'small')}</span>
                 <div style="flex:1; min-width:0;">
-                    ${displayTitle ? `<div style="white-space:nowrap; overflow:hidden; text-overflow:ellipsis; line-height:1.3;">${displayTitle}</div>` : ''}
+                    ${displayTitle ? `<div style="display:flex; min-width:0; margin-bottom:3px;">${displayTitle}</div>` : ''}
                     <div style="display:flex; align-items:center; gap:4px; min-width:0; font-size: 15px; font-weight: bold;">
                         <span style="color: ${safeColor(p.nameColor)}; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${escapeHtml(p.name)}</span>
                         ${isMe ? '<span style="flex-shrink:0; font-size:11px; background:#3182f6; color:white; padding:2px 6px; border-radius:4px;">나</span>' : ''}
                         ${isHot ? '<span style="flex-shrink:0;">🚀</span>' : ''}
                     </div>
                 </div>
-                <div style="flex-shrink:0; text-align: right; font-weight: bold; color: #333d4b; white-space:nowrap;">
-                    <div style="font-size:15px;">${Math.floor(p.price||0).toLocaleString()}p</div>
-                    <div style="font-size:11px; color:${cColor}; font-weight:normal;">${cSign}${Math.floor(cAmt).toLocaleString()} (${cSign}${cRate}%)</div>
+                <div class="num" style="flex-shrink:0; text-align: right; font-weight: bold; color: #333d4b; white-space:nowrap;">
+                    <div style="font-size:15px;">${formatPoints(p.price)}p</div>
+                    <div style="font-size:11px; color:${cColor}; font-weight:normal;">${cSign}${formatChange(cAmt)} (${cSign}${cRate}%)</div>
                 </div>
             </div>
         `;

@@ -82,6 +82,17 @@
         .nav-item { display: flex; flex-direction: column; align-items: center; color: #8b95a1; font-size: 11px; font-weight: bold; cursor: pointer; text-decoration: none; flex: 1; }
         .nav-item.active { color: #3182f6; }
         .nav-icon { margin-bottom: 4px; font-size: 22px; }
+        /* 🏷️ 칭호: 작은 알약(칩) 모양 태그 */
+        .badge-title { display: inline-flex; align-items: center; gap: 3px; max-width: 100%; padding: 2px 8px 2px 6px; border-radius: 999px; font-size: 11px; line-height: 1.4; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; vertical-align: middle; box-sizing: border-box; }
+        .badge-title-icon { font-size: 12px; flex-shrink: 0; }
+        .badge-title-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+        /* 칭호 난이도 효과: 어려움=칭호 색으로 은은하게 빛남, 보통=살짝 그림자 (칭호 목록의 글자형 칭호는 글자에 효과) */
+        .title-glow { text-shadow: 0 0 8px currentColor; }
+        .title-shadow { text-shadow: 1px 1px 2px rgba(0,0,0,0.4); }
+        .badge-title.title-glow { text-shadow: none; box-shadow: 0 0 8px currentColor; }
+        .badge-title.title-shadow { text-shadow: none; box-shadow: 0 1px 3px rgba(0,0,0,0.18); }
+        /* 숫자 폭 맞추기: 0~9가 같은 폭이라 자릿수가 세로로 반듯하게 맞아요 */
+        .num { font-variant-numeric: tabular-nums; }
         .nav-badge { position: absolute; top: -4px; left: 50%; margin-left: 6px; min-width: 18px; height: 18px; padding: 0 5px; box-sizing: border-box; border-radius: 9px; background: #ff3b30; color: white; font-size: 11px; font-weight: bold; line-height: 18px; text-align: center; border: 2px solid white; }
         .spinner { border: 4px solid rgba(0,0,0,0.1); width: 36px; height: 46px; border-radius: 50%; border-left-color: #3182f6; animation: spin 1s linear infinite; }
         @keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
