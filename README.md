@@ -140,9 +140,8 @@ flowchart LR
 
 ```
 friend_coin/
-├── index.html          # 앱의 뼈대 (탭, 모달)
+├── index.html          # 앱의 뼈대 (탭, 모달) + 디자인(<style>)
 ├── app.js              # 화면 로직 전부 (로그인, 클럽, 평가, 미션, 랭킹, 상점)
-├── style.css           # 디자인
 ├── sw.js               # 서비스 워커 (푸시 알림, PWA)
 ├── manifest.json       # PWA 설치 정보
 ├── main.py             # FastAPI 서버 (API + 스케줄러)

@@ -4,7 +4,7 @@
 
 | 구분 | 기술 | 배포 |
 |---|---|---|
-| 프론트엔드 | 바닐라 JS (`index.html`, `app.js`, `style.css`), PWA(`manifest.json`, `sw.js`) | Vercel |
+| 프론트엔드 | 바닐라 JS (`index.html`, `app.js`), PWA(`manifest.json`, `sw.js`) | Vercel |
 | 안드로이드 앱 | Capacitor (Vercel 사이트를 앱 화면에 그대로 띄움) | APK |
 | 백엔드 | FastAPI (`main.py`, API 25개) | Render 무료 |
 | DB | MongoDB Atlas M0 (`users`, `rooms`, `system`) | — |
