@@ -1743,7 +1743,28 @@ async function forceSync() {
     isSyncing = false;
 }
 
-function startAutoSync() { if (autoSyncInterval) clearInterval(autoSyncInterval); autoSyncInterval = setInterval(forceSync, 5000); }
+// 🔋 자동 동기화: 화면을 보고 있을 때만 5초마다 받아와요.
+// - 다른 탭·다른 앱으로 가거나 폰 화면을 끄면 멈추고, 돌아오면 바로 한 번 받아온 뒤 다시 시작해요.
+// - 2분 넘게 아무 조작이 없으면 15초 간격으로 늦춰요 (배터리·서버 부하 줄이기).
+const SYNC_ACTIVE_MS = 5000, SYNC_IDLE_MS = 15000, IDLE_AFTER_MS = 2 * 60 * 1000;
+let lastUserActivity = Date.now(); let lastAutoSyncAt = 0;
+['pointerdown', 'keydown', 'touchstart', 'scroll', 'wheel'].forEach(ev =>
+    window.addEventListener(ev, () => { lastUserActivity = Date.now(); }, { passive: true, capture: true }));
+function autoSyncTick() {
+    if (document.hidden) return;
+    const idle = Date.now() - lastUserActivity > IDLE_AFTER_MS;
+    if (idle && Date.now() - lastAutoSyncAt < SYNC_IDLE_MS - 500) return;
+    lastAutoSyncAt = Date.now();
+    forceSync();
+}
+function stopAutoSync() { if (autoSyncInterval) { clearInterval(autoSyncInterval); autoSyncInterval = null; } }
+function startAutoSync() { stopAutoSync(); if (document.hidden) return; autoSyncInterval = setInterval(autoSyncTick, SYNC_ACTIVE_MS); }
+document.addEventListener('visibilitychange', () => {
+    if (!myProfile) return;  // 로그인 전에는 아무것도 안 해요
+    if (document.hidden) { stopAutoSync(); return; }
+    lastUserActivity = Date.now(); lastAutoSyncAt = Date.now();
+    forceSync(); startAutoSync();
+});
 
 function finishSetup() { 
     if (myProfile && !myProfile.roomAliases) myProfile.roomAliases = {}; 
