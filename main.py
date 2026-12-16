@@ -523,6 +523,15 @@ PRICE_HISTORY_LIMIT = 200   # 주가 그래프 점은 최근 200개만 보관
 REVIVAL_PRICE = 10000       # 재상장하면 10,000p에서 새로 시작
 REVIVAL_AUTO_DAYS = 7       # 상장폐지 7일 뒤 시스템이 재상장 투표를 자동으로 열어요
 
+def count_unread_noti(noti: list, seen: list) -> int:
+    """안 읽은 알림 수: 새 알림은 맨 앞에 붙으니, 앞에서 몇 개를 빼야 '읽었던 목록'과 이어지는지 셉니다.
+    (같은 문장의 알림이 여러 번 와도 순서째로 맞춰 보니까 정확해요)"""
+    for n in range(len(noti) + 1):
+        rest = noti[n:]
+        if rest == seen[:len(rest)]:
+            return n
+    return len(noti)
+
 def noti_each(*msgs) -> dict:
     """알림을 맨 앞에 넣고 최근 NOTI_LIMIT개만 남기는 $push 값"""
     return {"$each": list(msgs), "$position": 0, "$slice": NOTI_LIMIT}
@@ -1018,9 +1027,15 @@ def get_user_data(authorization: str = Header(None)):
     daily_event_msg = sys_data.get("daily_event_msg", "") if sys_data else ""
     champion = bool(top_clubs) and email in top_clubs[0].get("members", [])
     title_catalog = evaluate_titles(email, profile, len(my_rooms), champion)
-    noti = (db["users"].find_one({"_id": email}, {"noti": 1}) or {}).get("noti", [])
+    noti_doc = db["users"].find_one({"_id": email}, {"noti": 1, "noti_seen": 1}) or {}
+    noti = noti_doc.get("noti", [])
+    if "noti_seen" not in noti_doc:  # 이 기능 전 알림은 이미 읽은 걸로 쳐요 (처음부터 빨간 숫자가 뜨지 않게)
+        db["users"].update_one({"_id": email}, {"$set": {"noti_seen": noti}})
+        noti_unread = 0
+    else:
+        noti_unread = count_unread_noti(noti, noti_doc.get("noti_seen") or [])
     return {
-        "isNewUser": False, "profile": hide_anonymous_evaluators(profile), "noti": noti, "title_catalog": title_catalog,
+        "isNewUser": False, "profile": hide_anonymous_evaluators(profile), "noti": noti, "noti_unread": noti_unread, "title_catalog": title_catalog,
         "my_rooms": my_rooms, "global_ranking": global_ranking, "club_ranking": club_ranking, "my_club_ranks": my_club_ranks, "megaphone_msg": megaphone_msg,
         "daily_event_msg": daily_event_msg # 🔥 이벤트 속보 데이터 추가
     }
@@ -2104,6 +2119,15 @@ def equip_title(data: TitleData, authorization: str = Header(None)):
     )
     
     return {"status": "success", "message": "칭호가 멋지게 장착되었습니다!"}
+
+# 🔔 알림 탭을 열면 '지금 있는 알림을 다 읽음'으로 표시 (서버가 가진 목록을 그대로 복사해서 기록)
+@app.post("/api/noti/seen")
+def mark_noti_seen(authorization: str = Header(None)):
+    email = verify_google_token(authorization)
+    if not email:
+        return {"status": "error", "message": "인증 실패"}
+    db["users"].update_one({"_id": email}, [{"$set": {"noti_seen": {"$ifNull": ["$noti", []]}}}])
+    return {"status": "success"}
 
 # --- [신규 추가] 닉네임 컬러 변경 API ---
 class ColorChangeData(BaseModel):
